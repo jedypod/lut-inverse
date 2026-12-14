@@ -1,0 +1,104 @@
+name: Desktop release
+
+on:
+  push:
+    tags: ['v[0-9]*']
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  version:
+    runs-on: ubuntu-24.04
+    outputs:
+      version: ${{ steps.manifest.outputs.version }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - id: manifest
+        name: Check tag against Cargo.toml
+        shell: bash
+        run: |
+          version=$(cargo metadata --locked --no-deps --format-version 1 | jq -er '.packages[0].version')
+          if [[ "$GITHUB_EVENT_NAME" == push && "$GITHUB_REF_NAME" != "v$version" ]]; then
+            echo "::error::Expected tag v$version for this Cargo.toml"
+            exit 1
+          fi
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+
+  build:
+    needs: version
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - runner: ubuntu-24.04
+            archive: linux-x86_64.tar.gz
+          - runner: windows-2025
+            archive: windows-x86_64.zip
+          - runner: macos-15
+            archive: macos-arm64.zip
+          - runner: macos-15-intel
+            archive: macos-x86_64.zip
+    runs-on: ${{ matrix.runner }}
+    env:
+      RUSTUP_TOOLCHAIN: stable
+      CARGO_TARGET_DIR: target
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Install Linux desktop dependencies
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libwayland-dev libxkbcommon-dev libgl1-mesa-dev
+      - run: rustup toolchain install stable --profile minimal --no-self-update
+      - name: Test CLI and desktop app
+        run: cargo test --locked --release --features gui
+      - name: Package both executables
+        run: ${{ runner.os == 'Windows' && 'python' || 'python3' }} packaging/desktop.py
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: desktop-${{ matrix.runner }}
+          path: target/dist/lut-inverse-${{ needs.version.outputs.version }}-${{ matrix.archive }}
+          if-no-files-found: error
+          compression-level: 0
+
+  publish:
+    if: github.event_name == 'push' && github.ref_type == 'tag'
+    needs: [version, build]
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: desktop-*
+          merge-multiple: true
+          path: dist
+      - name: Verify archives and generate checksums
+        working-directory: dist
+        shell: bash
+        run: |
+          files=("lut-inverse-${GITHUB_REF_NAME#v}-"{linux-x86_64.tar.gz,windows-x86_64.zip,macos-arm64.zip,macos-x86_64.zip})
+          for file in "${files[@]}"; do
+            case "$file" in
+              *.zip) unzip -tq "$file" ;;
+              *.tar.gz) tar -tzf "$file" > /dev/null ;;
+            esac
+          done
+          sha256sum "${files[@]}" > SHA256SUMS
+      - name: Publish GitHub release
+        working-directory: dist
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          flags=(--repo "$GITHUB_REPOSITORY" --verify-tag --generate-notes)
+          if [[ "${GITHUB_REF_NAME%%+*}" == *-* ]]; then
+            flags+=(--prerelease)
+          fi
+          gh release create "$GITHUB_REF_NAME" "${flags[@]}" lut-inverse-*.tar.gz lut-inverse-*.zip SHA256SUMS

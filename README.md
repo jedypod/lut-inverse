@@ -96,6 +96,19 @@ Omit `-- forward.cube` to start with an empty window. Run `python3 packaging/des
 
 The log curves come from [mucolor 0.1.0 on crates.io](https://crates.io/crates/mucolor/0.1.0) under its [MIT licence](licenses/mucolor-MIT.txt).
 
+## GitHub releases
+
+The [Desktop release workflow](.github/workflows/release.yml) tests and packages the CLI and GUI on Linux x86-64, Windows x86-64, macOS Apple Silicon and macOS Intel. To test the builds without publishing, choose **Actions → Desktop release → Run workflow** on GitHub. Download the archives from the run summary.
+
+To publish, first commit and push the release version in `Cargo.toml` and `Cargo.lock` along with the workflow. Tag that commit with `v` followed by the exact package version. For version 0.1.0, run these commands from the release commit.
+
+```sh
+git tag -a v0.1.0 -m "lut-inverse 0.1.0"
+git push origin v0.1.0
+```
+
+Only tag pushes publish. A version mismatch stops the workflow before compilation. After all four builds pass, the workflow checks the archives and publishes a GitHub release with generated notes, four downloads and `SHA256SUMS`. Versions such as `0.2.0-rc.1` produce a GitHub prerelease. The release job uses the built-in GitHub token. Windows binaries are unsigned and macOS bundles retain the ad hoc signature described above.
+
 ## License
 
 Copyright © 2026 Jedediah Smith
