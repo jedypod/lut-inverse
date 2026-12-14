@@ -1,4 +1,5 @@
 mod cpu;
+mod grid;
 mod transfer;
 use anyhow::{Context, Result, ensure};
 use clap::{Parser, ValueEnum};
@@ -67,6 +68,12 @@ struct Args {
     /// This helped OpenDRT near black, but leaves fewer samples in the middle.
     #[arg(long)]
     asymmetric_grid: bool,
+    /// Force curvature-based spacing for the chosen method. Requires combined CUBE support.
+    ///
+    /// A pilot fit estimates where the inverse bends. This may improve RMS error
+    /// while making isolated changes sharper.
+    #[arg(long, conflicts_with = "asymmetric_grid")]
+    adaptive_grid: bool,
     /// Fit lattice edge, 5 to 97.
     #[arg(long, default_value_t = 65)]
     size: usize,
@@ -223,15 +230,24 @@ fn run(args: Args) -> Result<()> {
     let input = args.input.as_ref().context("missing input")?;
     let f = Cube::read(input)?;
     let log = args.input_transfer;
-    let model = Model {
+    let mut model = Model {
         log,
         asymmetric: args.asymmetric_grid,
+        adaptive: None,
     };
-    let c = fit(&args, &f, &model, cubic)?;
+    let mut c = fit(&args, &f, &model, cubic)?;
+    if args.adaptive_grid {
+        model.adaptive = Some(grid::GridMap::estimate(&c));
+        c = fit(&args, &f, &model, cubic)?;
+    }
     let mut c = finish(c, &f, &model, cubic, edge)?;
     c.shaped = model.asymmetric;
     let label = model.log.map_or("forward input codes", |l| l.name);
-    c.save_with_label(output, label)?;
+    if let Some(grid) = &model.adaptive {
+        grid.save(&c, output, label)?;
+    } else {
+        c.save_with_label(output, label)?;
+    }
     eprintln!("Total {:.3}s", start.elapsed().as_secs_f64());
     Ok(())
 }

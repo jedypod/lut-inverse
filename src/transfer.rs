@@ -58,13 +58,26 @@ pub fn parse(name: &str) -> Result<LogCurve, String> {
 pub struct Model {
     pub log: Option<LogCurve>,
     pub asymmetric: bool,
+    pub adaptive: Option<crate::grid::GridMap>,
 }
 impl Training for Model {
     fn warp(&self, x: f64) -> f64 {
-        if self.asymmetric { cube::warp(x) } else { x }
+        if let Some(a) = &self.adaptive {
+            a.warp(x)
+        } else if self.asymmetric {
+            cube::warp(x)
+        } else {
+            x
+        }
     }
     fn undo(&self, x: f64) -> f64 {
-        if self.asymmetric { cube::undo(x) } else { x }
+        if let Some(a) = &self.adaptive {
+            a.undo(x)
+        } else if self.asymmetric {
+            cube::undo(x)
+        } else {
+            x
+        }
     }
     fn sample(&self, rgb: Rgb, exposure: f64) -> (Rgb, f64) {
         let Some(log) = self.log else {
@@ -164,6 +177,7 @@ mod tests {
         let log = Model {
             log: Some(parse("logc4").unwrap()),
             asymmetric: false,
+            adaptive: None,
         };
         let rgb = [0.1, 0.5, 0.9];
         assert_eq!(code.sample(rgb, 0.25), (rgb, 1.));
@@ -176,6 +190,7 @@ mod tests {
         let shaped = Model {
             asymmetric: true,
             log: log.log,
+            adaptive: None,
         };
         assert_eq!(shaped.sample(rgb, 0.25), log.sample(rgb, 0.25));
         assert_ne!(shaped.warp(0.01), 0.01);
@@ -187,6 +202,7 @@ mod tests {
             let model = Model {
                 log: Some(l),
                 asymmetric: false,
+                adaptive: None,
             };
             let decoder = Decoder::new(model.log);
             for i in 0..=100 {
