@@ -19,9 +19,11 @@ Start with the default **uniform 65³ regularized weighted least squares (WLS)**
 
 | If you see | Try adding | Effect |
 |---|---|---|
-| Ridges in smooth ramps | `--method spline` | Refines a WLS estimate with cubic B-spline controls and bakes a uniform 129³ table by default. |
+| Ridges in smooth ramps | `--method spline` | Refines a WLS estimate with cubic B-spline controls and bakes a uniform 65³ table by default. |
 | Errors concentrated in a narrow region | `--adaptive-grid` | Uses a preliminary uniform fit to move more samples where the inverse bends sharply. |
 | Lost detail near black or white | `--asymmetric-grid` | Uses fixed spacing denser at both ends, leaving fewer samples in the middle. |
+
+By default the exported edge follows `--size`. For example, `--method spline --size 33` fits and exports a 33³ lattice. Add `--bake-size 129` to sample the same spline more densely for playback. This can smooth difficult gradients at the cost of a larger file. WLS always exports at the fit size.
 
 Both grid options work with either method. Choose at most one. They require a reader that applies the embedded 1D spacing map once before the 3D table. Uniform spacing gives equal code intervals throughout. Adaptive spacing redistributes the same number of points and costs an extra WLS fit. Check hue and exposure ramps for isolated sharp changes even when average error improves.
 

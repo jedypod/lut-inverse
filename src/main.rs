@@ -79,7 +79,10 @@ struct Args {
     /// Fit lattice edge, 5 to 97.
     #[arg(long, default_value_t = 65)]
     size: usize,
-    /// Spline export edge, 2 to 203. Defaults to 129.
+    /// Spline export edge, 2 to 203. Defaults to --size (65 unless changed).
+    ///
+    /// Use --bake-size 129 for a denser export of the same fitted spline.
+    /// This increases file size and may smooth playback on difficult ramps.
     #[arg(long)]
     bake_size: Option<usize>,
     /// Number of WLS training colours.
@@ -212,6 +215,20 @@ fn finish(mut c: Cube, f: &Cube, model: &Model, cubic: bool, edge: usize) -> Res
     );
     Ok(c)
 }
+impl Args {
+    fn export_edge(&self) -> Result<usize> {
+        let Some(edge) = self.bake_size else {
+            return Ok(self.size);
+        };
+        ensure!(
+            self.method == Method::Spline,
+            "--bake-size requires --method spline"
+        );
+        ensure!((2..=203).contains(&edge), "--bake-size must be 2..203");
+        Ok(edge)
+    }
+}
+
 fn run(args: Args) -> Result<()> {
     if args.list_input_transfers {
         for name in transfer::names() {
@@ -223,12 +240,7 @@ fn run(args: Args) -> Result<()> {
     let output = args.output.as_ref().context("missing output")?;
     ensure!(!output.try_exists()?, "choose a new output path");
     let cubic = args.method == Method::Spline;
-    let edge = args.bake_size.unwrap_or(129);
-    ensure!(
-        args.bake_size.is_none() || cubic,
-        "--bake-size requires --method spline"
-    );
-    ensure!((2..=203).contains(&edge), "--bake-size must be 2..203");
+    let edge = args.export_edge()?;
     let input = args.input.as_ref().context("missing input")?;
     let log = args.input_transfer.context("missing --input-transfer")?;
     let f = Cube::read(input)?;
@@ -278,6 +290,33 @@ mod tests {
             n,
             shaped: false,
             cubic: false,
+        }
+    }
+
+    #[test]
+    fn export_follows_fit_size_unless_spline_bake_is_explicit() {
+        let base = [
+            "lut-inverse",
+            "in.cube",
+            "out.cube",
+            "--input-transfer",
+            "logc4",
+        ];
+        let edge = |extra: &[&str]| {
+            Args::try_parse_from(base.iter().chain(extra))
+                .unwrap()
+                .export_edge()
+        };
+        assert_eq!(edge(&[]).unwrap(), 65);
+        assert_eq!(edge(&["--method", "spline"]).unwrap(), 65);
+        assert_eq!(edge(&["--method", "spline", "--size", "33"]).unwrap(), 33);
+        assert_eq!(
+            edge(&["--method", "spline", "--size", "33", "--bake-size", "129"]).unwrap(),
+            129
+        );
+        assert!(edge(&["--bake-size", "65"]).is_err());
+        for invalid in ["1", "204"] {
+            assert!(edge(&["--method", "spline", "--bake-size", invalid]).is_err());
         }
     }
 
