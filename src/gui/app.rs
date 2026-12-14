@@ -518,7 +518,6 @@ impl App {
         if let Some(job) = &self.job {
             ui.set_min_height(63.);
             ui.horizontal(|ui| {
-                ui.spinner();
                 ui.label(if job.stopping() {
                     "Cancelling…"
                 } else {

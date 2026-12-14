@@ -33,17 +33,17 @@ impl Job {
         let cancelled = Arc::new(AtomicBool::new(false));
         let flag = cancelled.clone();
         let started = Instant::now();
+        // Show the busy state and start the UI's 100 ms polling cycle.
+        ctx.request_repaint();
         std::thread::spawn(move || {
-            let send = |event| {
-                let _ = tx.send(event);
-                ctx.request_repaint();
-            };
             let result = if inspect_only {
                 inspect(args.input.as_deref().unwrap()).map(Event::Inspected)
             } else {
                 generate(&args, &mut |step| {
                     anyhow::ensure!(!flag.load(Ordering::Acquire), "Cancelled");
-                    send(Event::Progress(step));
+                    // The UI drains these together. Keep cancellation independent
+                    // of the frame rate and avoid waking the renderer per iteration.
+                    let _ = tx.send(Event::Progress(step));
                     Ok(())
                 })
                 .map(|path| {
@@ -51,12 +51,13 @@ impl Job {
                     Event::Written(path, bytes)
                 })
             };
-            send(match result {
+            let _ = tx.send(match result {
                 Ok(Event::Written(path, len)) => Event::Written(path, len),
                 _ if flag.load(Ordering::Acquire) => Event::Cancelled,
                 Ok(event) => event,
                 Err(e) => Event::Failed(format!("{e:#}")),
             });
+            ctx.request_repaint();
         });
         Self {
             events,
