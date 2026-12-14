@@ -17,7 +17,7 @@ Use a normalized 3D LUT with equal dimensions, unit domain and range, and tetrah
 
 ## Desktop app
 
-Open **LUT Inverse** on macOS or run `lut-inverse-gui` on Linux or Windows.
+Open **LUT Inverse** on macOS or run `lut-inverse-gui` on Linux or Windows. If macOS blocks the app, see [First launch on macOS](#first-launch-on-macos).
 
 1. Drop a single LUT onto the window or click the input area to browse.
 2. Choose the forward LUT's **Input transfer**. Type to filter the list. Loading a new file clears this choice.
@@ -29,6 +29,20 @@ Open **LUT Inverse** on macOS or run `lut-inverse-gui` on Linux or Windows.
 The fit runs on a background thread. You can cancel during fitting or open the output folder after completion. **Copy CLI** copies an equivalent command for PowerShell on Windows or a POSIX shell on macOS and Linux.
 
 Errors appear in a dialog with a **Copy message** button. The GUI and CLI report **Serialize** for formatting the LUT in memory and **Write** for creating the file and handing the buffer to the OS. Write time excludes any later background flush to physical storage. A typical 65³ CUBE needs about 10 MB of temporary buffer space.
+
+### First launch on macOS
+
+Download the ZIP ending in `macos-arm64.zip` for Apple Silicon or `macos-x86_64.zip` for Intel. Unzip it and move **LUT Inverse.app** to **Applications**.
+
+Apple has not notarized these builds, so macOS may say it cannot verify that LUT Inverse is free of malware. If you trust the download and see that specific warning, you can approve the app individually.
+
+1. Double-click **LUT Inverse** in **Applications**. If the warning appears, click **Done**.
+2. Open **Apple menu → System Settings → Privacy & Security** and scroll down to **Security**.
+3. Find the message about **LUT Inverse** and click **Open Anyway**. Authenticate if prompted, then confirm that you want to open the app.
+
+If **Open Anyway** is missing, try opening the app again, then return to **Privacy & Security**. For the command-line tool, run `./lut-inverse --help` in Terminal from the extracted folder and follow the same steps if macOS blocks it.
+
+If macOS reports detected malware or says the app is damaged, stop and consult [Apple’s guide to macOS security alerts](https://support.apple.com/en-us/102445).
 
 ## Paths and formats
 
