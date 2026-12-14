@@ -79,10 +79,7 @@ impl System {
         reg: Regularization,
         training: &crate::transfer::Model,
     ) -> Result<Self> {
-        ensure!(
-            f.data.iter().flatten().all(|v| (0.0..=1.0).contains(v)),
-            "expected an unshaped forward cube with unit-range output"
-        );
+        f.validate_forward()?;
         ensure!(
             (5..=97).contains(&n)
                 && (1..=10000000).contains(&count)
@@ -90,10 +87,6 @@ impl System {
                 && (0.0..=1000.).contains(&reg.boundary)
                 && (0.0..=1000.).contains(&reg.neutral),
             "invalid fit settings"
-        );
-        ensure!(
-            f.data.iter().any(|x| *x != f.data[0]),
-            "constant forward LUT has no inverse"
         );
         let size = n.pow(3);
         let step = 1 + n + n * n;

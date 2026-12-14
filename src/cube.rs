@@ -47,6 +47,17 @@ pub struct Cube {
     pub data: Vec<Rgb>,
 }
 impl Cube {
+    pub fn validate_forward(&self) -> Result<()> {
+        ensure!(
+            self.data.iter().flatten().all(|v| (0.0..=1.0).contains(v)),
+            "expected an unshaped forward cube with unit-range output"
+        );
+        ensure!(
+            self.data.iter().any(|x| *x != self.data[0]),
+            "constant forward LUT has no inverse"
+        );
+        Ok(())
+    }
     pub fn parse(text: &str) -> Result<Self> {
         let mut n = 0usize;
         let mut data = vec![];

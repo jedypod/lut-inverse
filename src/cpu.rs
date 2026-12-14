@@ -1,3 +1,4 @@
+use crate::{Progress, Report};
 // Each pass writes disjoint rows. The precomputed transpose avoids atomics.
 use crate::{
     cube::Pixel,
@@ -7,7 +8,7 @@ use crate::{
 };
 use rayon::prelude::*;
 
-pub fn solve(s: &System, iterations: usize) -> Vec<Pixel> {
+pub fn solve(s: &System, iterations: usize, report: &mut Report<'_>) -> anyhow::Result<Vec<Pixel>> {
     let mut u = s.initial.clone();
     let mut g = u.clone();
     let mut next = u.clone();
@@ -19,8 +20,12 @@ pub fn solve(s: &System, iterations: usize) -> Vec<Pixel> {
             .with_min_len(512)
             .for_each(|(i, (x, y))| s.update(i, m, &g, x, y));
         std::mem::swap(&mut g, &mut next);
+        report(Progress::Iteration {
+            done: k + 1,
+            total: iterations,
+        })?;
     }
-    u
+    Ok(u)
 }
 
 const B: f32 = 0.080010495;
@@ -79,7 +84,8 @@ pub fn refine(
     cfg: Settings,
     decoder: &crate::transfer::Decoder,
     pin_grey: bool,
-) -> Vec<Pixel> {
+    report: &mut Report<'_>,
+) -> anyhow::Result<Vec<Pixel>> {
     let [h, s, l, n] = g.shape.map(|a| a as usize);
     let mut nodes = g.base.clone();
     let mut next = nodes.clone();
@@ -176,6 +182,10 @@ pub fn refine(
                 }
             });
         std::mem::swap(&mut nodes, &mut next);
+        report(Progress::Iteration {
+            done: iter + 1,
+            total: cfg.iterations,
+        })?;
     }
-    nodes
+    Ok(nodes)
 }
