@@ -1,11 +1,12 @@
 [package]
 name = "lut-inverse"
-version = "0.1.0-dev"
+version = "0.1.0"
 edition = "2024"
+description = "Fit smooth inverse 3D CUBE LUTs with regularized least squares or cubic B-splines on the CPU"
+repository = "https://github.com/jedypod/lut-inverse"
 
 [dependencies]
 anyhow = "1"
 clap = { version = "4", features = ["derive"] }
-engine = { package = "lut-inverse", path = "prototype", default-features = false }
 mucolor = "0.1.0"
 rayon = "1"

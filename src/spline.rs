@@ -43,59 +43,9 @@ pub fn sample(c: &Cube, x: Rgb) -> Rgb {
     out
 }
 
-// Invert the separable knot-sampling filter [1,4,1]/6. The two end
-// diagonals are 5/6 because the outer control is duplicated.
-pub fn prefilter(c: &mut Cube) {
-    let n = c.n;
-    let mut upper = vec![0.; n];
-    let mut values = vec![[0.; 3]; n];
-    for stride in [1, n, n * n] {
-        for start in (0..c.data.len()).filter(|i| i / stride % n == 0) {
-            for i in 0..n {
-                let diag = if i == 0 || i + 1 == n { 5. } else { 4. };
-                let d = diag - if i == 0 { 0. } else { upper[i - 1] };
-                upper[i] = 1. / d;
-                let prev = if i == 0 { [0.; 3] } else { values[i - 1] };
-                values[i] =
-                    std::array::from_fn(|k| (6. * c.data[start + i * stride][k] - prev[k]) / d);
-            }
-            for i in (0..n - 1).rev() {
-                values[i] = std::array::from_fn(|k| values[i][k] - upper[i] * values[i + 1][k]);
-            }
-            for (i, &v) in values.iter().enumerate() {
-                c.data[start + i * stride] = v;
-            }
-        }
-    }
-}
-
-pub fn bake(c: &Cube, n: usize) -> Result<Cube> {
-    ensure!(
-        c.cubic && (2..=203).contains(&n),
-        "expected spline coefficients and size 2..203"
-    );
-    let data = (0..n.pow(3))
-        .map(|i| {
-            sample(
-                c,
-                [i % n, i / n % n, i / n / n].map(|v| v as f64 / (n - 1) as f64),
-            )
-        })
-        .collect();
-    Ok(Cube {
-        n,
-        data,
-        shaped: true,
-        cubic: false,
-    })
-}
-
 // Minimum-change correction C += A^T (A A^T + ridge I)^-1 residual.
 // A samples the actual 3D spline along grey. Splitting mean and chromatic
 // components allows much stronger control of casts than of tone error.
-pub fn grey(f: &Cube, c: &mut Cube, tone: f64, chroma: f64) -> Result<()> {
-    grey_shaped(f, c, tone, chroma, undo)
-}
 pub fn grey_shaped(
     f: &Cube,
     c: &mut Cube,
@@ -212,25 +162,6 @@ pub fn grey_shaped(
 #[cfg(test)]
 mod tests {
     use super::*;
-    #[test]
-    fn knot_recovery() {
-        let mut c = Cube {
-            n: 7,
-            shaped: true,
-            cubic: true,
-            data: (0..343)
-                .map(|i| [(i as f64).sin(), i as f64 / 343., 1.])
-                .collect(),
-        };
-        let before = c.data.clone();
-        prefilter(&mut c);
-        for (i, p) in before.iter().enumerate() {
-            let y = sample(&c, [i % 7, i / 7 % 7, i / 49].map(|k| k as f64 / 6.));
-            for k in 0..3 {
-                assert!((p[k] - y[k]).abs() < 1e-12)
-            }
-        }
-    }
     #[test]
     fn basis_partition() {
         for i in 0..=100 {

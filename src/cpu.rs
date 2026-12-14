@@ -1,6 +1,5 @@
-// Parallel counterpart to solve, residual, curvature and correct.wgsl.
 // Each pass writes disjoint rows. The precomputed transpose avoids atomics.
-use engine::{
+use crate::{
     cube::Pixel,
     fit::System,
     refine::{Grid, Settings},

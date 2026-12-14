@@ -1,8 +1,5 @@
 // Only scalar camera/log encodings belong here. No gamut transform is involved.
-use engine::{
-    cube::{self, Pixel, Rgb, pack},
-    fit::Training,
-};
+use crate::cube::{Pixel, Rgb, pack};
 use mucolor::*;
 
 const LOGS: &[(&str, Transfer)] = &[
@@ -60,29 +57,10 @@ pub fn parse(name: &str) -> Result<LogCurve, String> {
 
 pub struct Model {
     pub log: LogCurve,
-    pub asymmetric: bool,
-    pub adaptive: Option<crate::grid::GridMap>,
+    pub spacing: crate::grid::Spacing,
 }
-impl Training for Model {
-    fn warp(&self, x: f64) -> f64 {
-        if let Some(a) = &self.adaptive {
-            a.warp(x)
-        } else if self.asymmetric {
-            cube::warp(x)
-        } else {
-            x
-        }
-    }
-    fn undo(&self, x: f64) -> f64 {
-        if let Some(a) = &self.adaptive {
-            a.undo(x)
-        } else if self.asymmetric {
-            cube::undo(x)
-        } else {
-            x
-        }
-    }
-    fn sample(&self, rgb: Rgb, exposure: f64) -> (Rgb, f64) {
+impl Model {
+    pub fn sample(&self, rgb: Rgb, exposure: f64) -> (Rgb, f64) {
         let log = self.log;
         let level = (0.001f64.ln() + exposure * (log.white.min(48.) * 1000.).ln()).exp();
         let peak = rgb.into_iter().fold(0., f64::max);
@@ -92,7 +70,7 @@ impl Training for Model {
             (3. / level).powf(1.5).min(1.),
         )
     }
-    fn ramp(&self, rgb: Rgb, level: f64, _low: bool, _position: f64) -> (Rgb, Pixel) {
+    pub fn ramp(&self, rgb: Rgb, level: f64) -> (Rgb, Pixel) {
         let peak = rgb.into_iter().fold(0., f64::max);
         let log = self.log;
         let level = level.min(log.white / peak);
@@ -161,22 +139,20 @@ mod tests {
     fn input_encoding_is_independent_of_display_grid() {
         let log = Model {
             log: parse("logc4").unwrap(),
-            asymmetric: false,
-            adaptive: None,
+            spacing: crate::grid::Spacing::Uniform,
         };
         let rgb = [0.1, 0.5, 0.9];
         assert_ne!(log.sample(rgb, 0.25).0, rgb);
         for x in rgb {
-            assert_eq!(log.warp(x), x);
-            assert_eq!(log.undo(x), x);
+            assert_eq!(log.spacing.warp(x), x);
+            assert_eq!(log.spacing.undo(x), x);
         }
         let shaped = Model {
-            asymmetric: true,
+            spacing: crate::grid::Spacing::Asymmetric,
             log: log.log,
-            adaptive: None,
         };
         assert_eq!(shaped.sample(rgb, 0.25), log.sample(rgb, 0.25));
-        assert_ne!(shaped.warp(0.01), 0.01);
+        assert_ne!(shaped.spacing.warp(0.01), 0.01);
     }
     #[test]
     fn log_transfers_decode_in_their_own_units() {
@@ -184,8 +160,7 @@ mod tests {
             let l = parse(name).unwrap();
             let model = Model {
                 log: l,
-                asymmetric: false,
-                adaptive: None,
+                spacing: crate::grid::Spacing::Uniform,
             };
             let decoder = Decoder::new(model.log);
             for i in 0..=100 {

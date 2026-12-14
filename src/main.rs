@@ -1,15 +1,17 @@
 mod cpu;
+mod cube;
+mod fit;
 mod grid;
+mod refine;
+mod spline;
 mod transfer;
-use anyhow::{Context, Result, ensure};
-use clap::{Parser, ValueEnum};
-use engine::fit::Training;
-use engine::{
+use crate::{
     cube::{Cube, unpack},
     fit::{Regularization, System},
-    refine::{Grid, Settings},
-    spline,
+    refine::{Grid, Pass, Settings},
 };
+use anyhow::{Context, Result, ensure};
+use clap::{Parser, ValueEnum};
 use rayon::prelude::*;
 use std::{path::PathBuf, time::Instant};
 use transfer::{Decoder, LogCurve, Model};
@@ -62,12 +64,12 @@ struct Args {
     /// List accepted log transfer names and exit.
     #[arg(long, exclusive = true)]
     list_input_transfers: bool,
-    /// Concentrate inverse grid points near black and white (OpenDRT experiment).
+    /// Concentrate inverse grid points near black and white.
     ///
     /// The default is a uniform 3D grid. This option embeds a separate asymmetric
     /// 1D curve to resolve steep changes near the display endpoints. Use only
     /// with readers that support combined 1D + 3D CUBEs. Do not add a second curve.
-    /// This helped OpenDRT near black, but leaves fewer samples in the middle.
+    /// This leaves fewer samples in the middle.
     #[arg(long)]
     asymmetric_grid: bool,
     /// Redistribute grid points where a preliminary uniform fit bends most.
@@ -98,11 +100,11 @@ fn stage(
     model: &Model,
     decoder: &Decoder,
     shape: [usize; 3],
-    low: bool,
+    pass: Pass,
     cfg: Settings,
 ) -> Result<()> {
-    let grid = Grid::build_with(f, c, shape, cfg.primaries, low, model)?;
-    let nodes = cpu::refine(&grid, cfg, decoder, engine::fit::can_pin_grey(f));
+    let grid = Grid::build(f, c, shape, cfg.primaries, pass, model)?;
+    let nodes = cpu::refine(&grid, cfg, decoder, fit::can_pin_grey(f));
     ensure!(
         nodes.iter().flatten().all(|x| x.is_finite()),
         "nonfinite refinement"
@@ -118,12 +120,7 @@ fn bake(c: &Cube, n: usize) -> Cube {
             spline::sample(c, x)
         })
         .collect();
-    Cube {
-        n,
-        data,
-        shaped: true,
-        cubic: false,
-    }
+    Cube { n, data }
 }
 fn fit(args: &Args, f: &Cube, model: &Model, cubic: bool) -> Result<Cube> {
     let reg = if cubic {
@@ -131,14 +128,13 @@ fn fit(args: &Args, f: &Cube, model: &Model, cubic: bool) -> Result<Cube> {
             adaptive: true,
             neutral: 4.,
             boundary: 1.,
-            ..Default::default()
         }
     } else {
         Regularization::default()
     };
 
     let now = Instant::now();
-    let sys = System::build_with(f, args.size, args.samples, args.lambda, reg, model)?;
+    let sys = System::build(f, args.size, args.samples, args.lambda, reg, model)?;
     eprintln!("Assembly {:.3}s", now.elapsed().as_secs_f64());
     let now = Instant::now();
     let nodes = cpu::solve(&sys, 100);
@@ -147,37 +143,40 @@ fn fit(args: &Args, f: &Cube, model: &Model, cubic: bool) -> Result<Cube> {
     Ok(Cube {
         n: args.size,
         data: nodes.into_iter().map(unpack).collect(),
-        shaped: false,
-        cubic: false,
     })
 }
 fn finish(mut c: Cube, f: &Cube, model: &Model, cubic: bool, edge: usize) -> Result<Cube> {
     if cubic {
-        c.shaped = true;
         let now = Instant::now();
         let cfg = Settings {
             curvature: 2.,
             gradient: 0.5,
             primaries: 0.04,
             protect: 20.,
-            taper: false,
             fidelity: 0.12,
             anchor: 0.2,
             coupling: 3.,
             iterations: 80,
         };
         let decoder = Decoder::new(model.log);
-        stage(f, &mut c, model, &decoder, [240, 25, 81], false, cfg)?;
+        stage(
+            f,
+            &mut c,
+            model,
+            &decoder,
+            [240, 25, 81],
+            Pass::Tetrahedral,
+            cfg,
+        )?;
         eprintln!("Round trip {:.3}s", now.elapsed().as_secs_f64());
         let now = Instant::now();
-        c.cubic = true;
         stage(
             f,
             &mut c,
             model,
             &decoder,
             [160, 32, 50],
-            true,
+            Pass::SplineShadows,
             Settings {
                 iterations: 40,
                 curvature: 0.,
@@ -195,19 +194,18 @@ fn finish(mut c: Cube, f: &Cube, model: &Model, cubic: bool, edge: usize) -> Res
             model,
             &decoder,
             [160, 16, 50],
-            false,
+            Pass::SplineRamps,
             Settings {
                 fidelity: 0.18,
                 protect: 12.,
                 ..cfg
             },
         )?;
-        if engine::fit::can_pin_grey(f) {
-            spline::grey_shaped(f, &mut c, 5., 1e6, |x| model.undo(x))?;
+        if fit::can_pin_grey(f) {
+            spline::grey_shaped(f, &mut c, 5., 1e6, |x| model.spacing.undo(x))?;
         }
         eprintln!("Spline {:.3}s", now.elapsed().as_secs_f64());
         c = bake(&c, edge);
-        c.shaped = false;
     }
     ensure!(
         c.data.iter().flatten().all(|v| v.is_finite()),
@@ -246,22 +244,19 @@ fn run(args: Args) -> Result<()> {
     let f = Cube::read(input)?;
     let mut model = Model {
         log,
-        asymmetric: args.asymmetric_grid,
-        adaptive: None,
+        spacing: if args.asymmetric_grid {
+            grid::Spacing::Asymmetric
+        } else {
+            grid::Spacing::Uniform
+        },
     };
     let mut c = fit(&args, &f, &model, cubic)?;
     if args.adaptive_grid {
-        model.adaptive = Some(grid::GridMap::estimate(&c));
+        model.spacing = grid::Spacing::Adaptive(grid::GridMap::estimate(&c));
         c = fit(&args, &f, &model, cubic)?;
     }
-    let mut c = finish(c, &f, &model, cubic, edge)?;
-    c.shaped = model.asymmetric;
-    let label = model.log.name;
-    if let Some(grid) = &model.adaptive {
-        grid.save(&c, output, label)?;
-    } else {
-        c.save_with_label(output, label)?;
-    }
+    let c = finish(c, &f, &model, cubic, edge)?;
+    c.save(output, model.log.name, &model.spacing)?;
     eprintln!("Total {:.3}s", start.elapsed().as_secs_f64());
     Ok(())
 }
@@ -276,8 +271,7 @@ mod tests {
     fn test_model() -> Model {
         Model {
             log: transfer::parse("tloge").unwrap(),
-            asymmetric: false,
-            adaptive: None,
+            spacing: crate::grid::Spacing::Uniform,
         }
     }
 
@@ -285,12 +279,7 @@ mod tests {
         let data = (0..n.pow(3))
             .map(|i| [i % n, i / n % n, i / n / n].map(|x| x as f64 / (n - 1) as f64))
             .collect();
-        Cube {
-            data,
-            n,
-            shaped: false,
-            cubic: false,
-        }
+        Cube { data, n }
     }
 
     #[test]
@@ -384,8 +373,7 @@ mod tests {
     #[test]
     fn parallel_solve_matches_reference() {
         let f = identity(2);
-        let s =
-            System::build_with(&f, 9, 5000, 0.6, Regularization::default(), &test_model()).unwrap();
+        let s = System::build(&f, 9, 5000, 0.6, Regularization::default(), &test_model()).unwrap();
         let p = cpu::solve(&s, 25);
         assert_eq!(p, s.cpu(25));
         for (a, b) in p.into_iter().zip(identity(9).data) {
@@ -402,9 +390,9 @@ mod tests {
             let [r, g, b] = *p;
             *p = [0.8 * r + 0.1 * g, 0.8 * g, b];
         }
-        assert!(!engine::fit::can_pin_grey(&f));
-        let s = System::build_with(&f, 11, 30000, 0.1, Regularization::default(), &test_model())
-            .unwrap();
+        assert!(!fit::can_pin_grey(&f));
+        let s =
+            System::build(&f, 11, 30000, 0.1, Regularization::default(), &test_model()).unwrap();
         let i = 4 * (1 + 11 + 121);
         // Even a display-neutral query must respond to training data.
         assert_ne!(s.matrix[i], 0.);
@@ -417,14 +405,13 @@ mod tests {
     #[test]
     fn neutral_constraints_require_a_unique_increasing_ramp() {
         let mut f = identity(3);
-        assert!(engine::fit::can_pin_grey(&f));
+        assert!(fit::can_pin_grey(&f));
         f.data[13] = [1.; 3];
-        assert!(engine::fit::can_pin_grey(&f));
+        assert!(fit::can_pin_grey(&f));
         f.data[13] = [0.; 3];
-        assert!(!engine::fit::can_pin_grey(&f));
-        let build = |f: &Cube| {
-            System::build_with(f, 9, 5000, 0.6, Regularization::default(), &test_model())
-        };
+        assert!(!fit::can_pin_grey(&f));
+        let build =
+            |f: &Cube| System::build(f, 9, 5000, 0.6, Regularization::default(), &test_model());
         assert!(
             build(&f)
                 .unwrap()
@@ -439,7 +426,7 @@ mod tests {
 
     #[test]
     fn spline_can_move_display_neutral_controls_for_a_tinted_look() {
-        let (mut grid, cfg) = refinement_fixture(true, false);
+        let (mut grid, cfg) = refinement_fixture();
         let i = 7 * (1 + 9 + 81);
         grid.base[i][0] -= 0.04;
         let pinned = cpu::refine(&grid, cfg, &Decoder::Tloge, true);
@@ -448,27 +435,24 @@ mod tests {
         assert_ne!(free[i][0], grid.base[i][0]);
     }
 
-    fn refinement_fixture(cubic: bool, low: bool) -> (Grid, Settings) {
-        let mut base = identity(9);
-        base.cubic = cubic;
-        base.shaped = true;
+    fn refinement_fixture() -> (Grid, Settings) {
+        let base = identity(9);
         let cfg = Settings {
             curvature: 2.,
             gradient: 0.5,
             primaries: 0.04,
             protect: 12.,
-            taper: false,
             fidelity: 0.18,
             anchor: 0.2,
             coupling: 3.,
             iterations: 4,
         };
-        let grid = Grid::build_with(
+        let grid = Grid::build(
             &identity(2),
             &base,
             [9, 8, 7],
             cfg.primaries,
-            low,
+            Pass::SplineRamps,
             &test_model(),
         )
         .unwrap();
@@ -477,18 +461,20 @@ mod tests {
 
     #[test]
     fn spline_updates_controls_and_exports_samples() {
-        let (g, cfg) = refinement_fixture(true, false);
+        let (g, cfg) = refinement_fixture();
         let p = cpu::refine(&g, cfg, &Decoder::Tloge, true);
         assert!(p.iter().zip(&g.base).any(|(x, y)| x[..3] != y[..3]));
         assert_eq!(p[0], g.base[0]);
         let c = Cube {
             n: 9,
-            shaped: true,
-            cubic: true,
             data: p.into_iter().map(unpack).collect(),
         };
         let baked = bake(&c, 13);
-        assert!(!baked.cubic);
-        assert_eq!(baked.data, spline::bake(&c, 13).unwrap().data);
+        assert_eq!(baked.n, 13);
+        assert_eq!(baked.data.len(), 13usize.pow(3));
+        for (i, &value) in baked.data.iter().enumerate() {
+            let x = [i % 13, i / 13 % 13, i / 169].map(|k| k as f64 / 12.);
+            assert_eq!(value, spline::sample(&c, x));
+        }
     }
 }

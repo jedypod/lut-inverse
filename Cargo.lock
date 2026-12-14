@@ -149,21 +149,12 @@ checksum = "a6cb138bb79a146c1bd460005623e142ef0181e3d0219cb493e02f7d08a35695"
 
 [[package]]
 name = "lut-inverse"
-version = "0.1.0-dev"
-dependencies = [
- "anyhow",
- "clap",
- "lut-inverse 0.1.0",
- "mucolor",
- "rayon",
-]
-
-[[package]]
-name = "lut-inverse"
 version = "0.1.0"
 dependencies = [
  "anyhow",
  "clap",
+ "mucolor",
+ "rayon",
 ]
 
 [[package]]

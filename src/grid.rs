@@ -1,14 +1,32 @@
 // A single monotone map shared by RGB keeps the grey axis on the diagonal.
-use anyhow::Result;
-use engine::cube::Cube;
-use std::{
-    fs::File,
-    io::{BufWriter, Write},
-    path::Path,
-};
+use crate::cube::Cube;
+
+pub enum Spacing {
+    Uniform,
+    Asymmetric,
+    Adaptive(GridMap),
+}
+
+impl Spacing {
+    pub fn warp(&self, x: f64) -> f64 {
+        match self {
+            Self::Uniform => x,
+            Self::Asymmetric => crate::cube::warp(x),
+            Self::Adaptive(map) => map.warp(x),
+        }
+    }
+    pub fn undo(&self, x: f64) -> f64 {
+        match self {
+            Self::Uniform => x,
+            Self::Asymmetric => crate::cube::undo(x),
+            Self::Adaptive(map) => map.undo(x),
+        }
+    }
+}
 
 pub struct GridMap(Vec<f64>);
-const LAST: usize = 65535;
+pub const SHAPER_SIZE: usize = 65536;
+const LAST: usize = SHAPER_SIZE - 1;
 
 impl GridMap {
     pub fn estimate(pilot: &Cube) -> Self {
@@ -92,25 +110,8 @@ impl GridMap {
         let a = self.0[i - 1];
         (i as f64 - 1. + (y - a) / (self.0[i] - a)) / LAST as f64
     }
-    pub fn save(&self, c: &Cube, path: &Path, label: &str) -> Result<()> {
-        let mut w = BufWriter::new(File::create_new(path)?);
-        writeln!(
-            w,
-            "# LUTInverse input-shaper adaptive-v1\n# Embedded input shaper, use tetrahedral 3D lookup. Output = {label}."
-        )?;
-        writeln!(
-            w,
-            "LUT_1D_SIZE {}\nLUT_1D_INPUT_RANGE 0 1\nLUT_3D_SIZE {}\nLUT_3D_INPUT_RANGE 0 1",
-            LAST + 1,
-            c.n
-        )?;
-        for x in &self.0 {
-            writeln!(w, "{x:.12} {x:.12} {x:.12}")?;
-        }
-        for [r, g, b] in &c.data {
-            writeln!(w, "{r:.9} {g:.9} {b:.9}")?;
-        }
-        Ok(w.flush()?)
+    pub fn samples(&self) -> &[f64] {
+        &self.0
     }
 }
 
@@ -122,12 +123,7 @@ mod tests {
         let data = (0..n.pow(3))
             .map(|i| [i % n, i / n % n, i / n / n].map(|j| curve(j as f64 / 16.)))
             .collect();
-        Cube {
-            data,
-            n,
-            shaped: false,
-            cubic: false,
-        }
+        Cube { data, n }
     }
     #[test]
     fn affine_needs_no_redistribution() {
