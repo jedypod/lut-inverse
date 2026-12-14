@@ -1,9 +1,0 @@
-[package]
-name = "mucolor"
-version = "0.1.0"
-edition = "2024"
-description = "Composable RGB colour transforms for CPU and Vulkan shaders"
-license = "MIT"
-
-[features]
-vulkan = []

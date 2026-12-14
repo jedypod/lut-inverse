@@ -43,4 +43,4 @@ cargo clippy --release --locked --all-targets -- -D warnings
 
 The executable is in the Cargo target directory under `release/lut-inverse` or `release/lut-inverse.exe`. Set `RAYON_NUM_THREADS` to limit parallelism. Run `lut-inverse --help` for fit and bake sizes, sampling and regularization.
 
-The CLI lives in `src/`. It uses the numerical library in `prototype/` with GPU and research features disabled. The log curves come from the bundled [mucolor snapshot](vendor/mucolor/) under its [MIT licence](vendor/mucolor/LICENSE).
+The CLI lives in `src/`. It uses the numerical library in `prototype/` with GPU and research features disabled. The log curves come from [mucolor 0.1.0 on crates.io](https://crates.io/crates/mucolor/0.1.0) under its [MIT licence](licenses/mucolor-MIT.txt).

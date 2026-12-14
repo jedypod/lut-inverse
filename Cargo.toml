@@ -7,5 +7,5 @@ edition = "2024"
 anyhow = "1"
 clap = { version = "4", features = ["derive"] }
 engine = { package = "lut-inverse", path = "prototype", default-features = false }
-mucolor = { path = "vendor/mucolor" }
+mucolor = "0.1.0"
 rayon = "1"

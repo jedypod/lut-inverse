@@ -169,6 +169,8 @@ dependencies = [
 [[package]]
 name = "mucolor"
 version = "0.1.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "9b68c4581c25af35ce0a5093e48ce7ffce2053e4cd3ec258ba569f60c9545a13"
 
 [[package]]
 name = "once_cell_polyfill"
