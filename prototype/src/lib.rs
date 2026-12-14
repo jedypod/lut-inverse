@@ -3,3 +3,4 @@ pub mod cube;
 pub mod fit;
 pub mod refine;
 pub mod spline;
+pub mod poisson;
