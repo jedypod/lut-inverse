@@ -7,7 +7,7 @@ use anyhow::{Context, Result, bail, ensure};
 use clap::ValueEnum;
 use std::{
     fs,
-    io::{BufWriter, Write},
+    io::Write,
     path::{Path, PathBuf},
 };
 
@@ -92,25 +92,44 @@ impl Format {
         }
     }
 
-    pub fn save(self, c: &Cube, path: &Path, label: &str, spacing: &Spacing) -> Result<()> {
+    pub(crate) fn serialize(
+        self,
+        c: &Cube,
+        label: &str,
+        spacing: &Spacing,
+    ) -> Result<(Vec<u8>, Option<String>)> {
         self.check_grid(!matches!(spacing, Spacing::Uniform))?;
+        let mut warning = None;
         if self == Self::ThreeDl {
-            let mut max = 0.;
-            for &v in c.data.iter().flatten() {
-                ensure!(
-                    (0.0..=1.).contains(&v),
-                    "3DL cannot store out-of-range results without clipping. Choose .cube instead"
-                );
-                max = f64::max(max, v);
+            let mut min = f64::INFINITY;
+            let mut max = f64::NEG_INFINITY;
+            let mut clipped = 0;
+            for rgb in &c.data {
+                let mut outside = false;
+                for &v in rgb {
+                    ensure!(v.is_finite(), "3DL cannot store non-finite values");
+                    min = min.min(v);
+                    max = max.max(v);
+                    outside |= !(0.0..=1.).contains(&v);
+                }
+                clipped += usize::from(outside);
             }
             ensure!(
                 code_max(quantize(max))? == 65535,
                 "3DL bit depth would be ambiguous. Choose .cube instead"
             );
+            if clipped > 0 {
+                warning = Some(format!(
+                    "3DL clipped {clipped} of {} grid points to 0–1. Original range {min:.6} to {max:.6}. Choose .cube to preserve the full range.",
+                    c.data.len()
+                ));
+            }
         }
-        let mut w = BufWriter::new(fs::File::create_new(path)?);
-        self.write(c, &mut w, label, spacing)?;
-        Ok(w.flush()?)
+        // Nine decimal places, three channels and separators for a typical float row.
+        let stride = if self == Self::ThreeDl { 18 } else { 36 };
+        let mut bytes = Vec::with_capacity(c.data.len() * stride + 1024);
+        self.write(c, &mut bytes, label, spacing)?;
+        Ok((bytes, warning))
     }
 
     fn write(self, c: &Cube, w: &mut impl Write, label: &str, spacing: &Spacing) -> Result<()> {
@@ -410,7 +429,7 @@ fn inventor(text: &str) -> Result<Cube> {
 }
 
 fn quantize(x: f64) -> u32 {
-    (x * 65535.).round() as u32
+    (x.clamp(0., 1.) * 65535.).round() as u32
 }
 
 // OCIO infers the bit depth of each 3DL section independently, with headroom.
@@ -513,6 +532,32 @@ mod tests {
     }
 
     #[test]
+    fn only_3dl_clips_and_counts_each_grid_point_once() {
+        let mut c = Cube {
+            n: 4,
+            data: vec![[0.5; 3]; 64],
+        };
+        c.data[0] = [-0.02, 1.013, 1.01];
+        for &fmt in Format::value_variants() {
+            let (bytes, warning) = fmt.serialize(&c, "logc3", &Spacing::Uniform).unwrap();
+            let read = fmt.parse(std::str::from_utf8(&bytes).unwrap()).unwrap();
+            if fmt == Format::ThreeDl {
+                assert!(warning.unwrap().contains("1 of 64"));
+                assert_eq!(read.data[0], [0., 1., 1.]);
+            } else {
+                assert!(warning.is_none());
+                assert_eq!(read.data[0], c.data[0]);
+            }
+        }
+        c.data[0][0] = f64::NAN;
+        assert!(
+            Format::ThreeDl
+                .serialize(&c, "logc3", &Spacing::Uniform)
+                .is_err()
+        );
+    }
+
+    #[test]
     fn formats_round_trip_non_symmetric_rgb() {
         let c = Cube {
             n: 5,
@@ -521,9 +566,8 @@ mod tests {
                 .collect(),
         };
         for &fmt in Format::value_variants() {
-            let mut file = Vec::new();
-            fmt.write(&c, &mut file, "tloge", &Spacing::Uniform)
-                .unwrap();
+            let (file, warning) = fmt.serialize(&c, "tloge", &Spacing::Uniform).unwrap();
+            assert!(warning.is_none());
             let read = fmt.parse(std::str::from_utf8(&file).unwrap()).unwrap();
             assert_eq!(read.n, c.n);
             let tolerance = if fmt == Format::ThreeDl {

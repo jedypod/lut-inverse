@@ -18,7 +18,12 @@ use crate::{
 use anyhow::{Context, Result, ensure};
 use clap::{Parser, ValueEnum};
 use rayon::prelude::*;
-use std::{path::PathBuf, time::Instant};
+use std::{
+    fs::File,
+    io::Write,
+    path::PathBuf,
+    time::{Duration, Instant},
+};
 use transfer::{Decoder, Model};
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, ValueEnum)]
@@ -43,7 +48,7 @@ Clipped colours cannot be uniquely recovered.
 Both methods default to evenly spaced display codes in a plain 3D LUT.
 Try spline for visible ridges, then adaptive spacing for localized errors.
 Both grid flags require .cube, .cub or .csp output and a reader that applies the embedded 1D table.
-3DL output quantizes normalized values to 16-bit integers.
+3DL clips to 0–1 with a warning and quantizes to 16 bits. Use .cube to retain overshoot.
 
 Examples
   lut-inverse forward.cube --input-transfer logc4
@@ -316,6 +321,23 @@ impl Args {
 }
 
 pub fn generate(args: &Args, report: &mut Report<'_>) -> Result<PathBuf> {
+    let export = generate_with_stats(args, report)?;
+    if let Some(warning) = export.warning {
+        eprintln!("Warning: {warning}");
+    }
+    Ok(export.path)
+}
+
+#[derive(Debug)]
+pub struct Export {
+    pub path: PathBuf,
+    pub bytes: usize,
+    pub serialization: Duration,
+    pub write: Duration,
+    pub warning: Option<String>,
+}
+
+pub fn generate_with_stats(args: &Args, report: &mut Report<'_>) -> Result<Export> {
     let output = args.validate()?;
     let (_, target) = args.destination()?;
     let input = args.input.as_deref().context("missing input")?;
@@ -339,11 +361,25 @@ pub fn generate(args: &Args, report: &mut Report<'_>) -> Result<PathBuf> {
         c = fit(args, &f, &model, cubic, report)?;
     }
     let c = finish(c, &f, &model, cubic, edge, report)?;
+    report(Progress::Stage("Serializing LUT"))?;
+    let start = Instant::now();
+    let (bytes, warning) = target
+        .serialize(&c, model.log.name, &model.spacing)
+        .with_context(|| format!("serializing {}", output.display()))?;
+    let serialization = start.elapsed();
+    // Last cancellation checkpoint. From here on the destination may exist.
     report(Progress::Writing)?;
-    target
-        .save(&c, &output, model.log.name, &model.spacing)
+    let start = Instant::now();
+    File::create_new(&output)
+        .and_then(|mut file| file.write_all(&bytes))
         .with_context(|| format!("writing {}", output.display()))?;
-    Ok(output)
+    Ok(Export {
+        path: output,
+        bytes: bytes.len(),
+        serialization,
+        write: start.elapsed(),
+        warning,
+    })
 }
 
 #[cfg(test)]
