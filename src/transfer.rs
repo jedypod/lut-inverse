@@ -45,8 +45,12 @@ pub fn names() -> impl Iterator<Item = &'static str> {
 }
 pub fn parse(name: &str) -> Result<LogCurve, String> {
     let key = name.to_ascii_lowercase().replace(['-', '_'], "");
-    let &(name,curve)=LOGS.iter().find(|(s,_)|s.replace('-', "")==key)
-        .ok_or_else(||format!("'{name}' is not a supported log transfer. Use --list-input-transfers or omit --input-transfer for code values."))?;
+    let &(name, curve) = LOGS
+        .iter()
+        .find(|(s, _)| s.replace('-', "") == key)
+        .ok_or_else(|| {
+            format!("'{name}' is not a supported log transfer. Use --list-input-transfers.")
+        })?;
     Ok(LogCurve {
         name,
         curve,
@@ -54,41 +58,8 @@ pub fn parse(name: &str) -> Result<LogCurve, String> {
     })
 }
 
-// Only interpret explicit source labels. The output name after "_to_"
-// never determines the forward input encoding.
-pub fn detect(path: &std::path::Path, text: &str) -> Option<LogCurve> {
-    let header = text.lines().take(64).find_map(|line| {
-        let line = line.trim().strip_prefix('#')?.trim();
-        let (key, value) = line.split_once(':')?;
-        if !matches!(
-            key.trim().to_ascii_lowercase().as_str(),
-            "shaper" | "input transfer" | "input-transfer"
-        ) {
-            return None;
-        }
-        let value = value.trim();
-        let name = value
-            .rsplit_once('(')
-            .map_or(value, |(_, v)| v.trim_end_matches(')'));
-        parse(name)
-            .ok()
-            .or_else(|| parse(name.rsplit('-').next()?).ok())
-    });
-    if header.is_some() {
-        return header;
-    }
-    let file = path.file_stem()?.to_str()?.to_ascii_lowercase();
-    let (source, _) = file.split_once("_to_")?;
-    let suffix = source.rsplit(['-', '_']).next()?;
-    match source {
-        "awg-logc" => parse("logc3").ok(),
-        _ => parse(source).or_else(|_| parse(suffix)).ok(),
-    }
-}
-
-#[derive(Default)]
 pub struct Model {
-    pub log: Option<LogCurve>,
+    pub log: LogCurve,
     pub asymmetric: bool,
     pub adaptive: Option<crate::grid::GridMap>,
 }
@@ -112,9 +83,7 @@ impl Training for Model {
         }
     }
     fn sample(&self, rgb: Rgb, exposure: f64) -> (Rgb, f64) {
-        let Some(log) = self.log else {
-            return (rgb, 1.);
-        };
+        let log = self.log;
         let level = (0.001f64.ln() + exposure * (log.white.min(48.) * 1000.).ln()).exp();
         let peak = rgb.into_iter().fold(0., f64::max);
         let code = log.curve.encode(rgb.map(|x| x / peak * level));
@@ -123,19 +92,9 @@ impl Training for Model {
             (3. / level).powf(1.5).min(1.),
         )
     }
-    fn ramp(&self, rgb: Rgb, level: f64, low: bool, position: f64) -> (Rgb, Pixel) {
+    fn ramp(&self, rgb: Rgb, level: f64, _low: bool, _position: f64) -> (Rgb, Pixel) {
         let peak = rgb.into_iter().fold(0., f64::max);
-        let Some(log) = self.log else {
-            // The unordered pass gets random directions and radii. Keep the
-            // ordered pass continuous along hue, saturation and code level.
-            let radius = if low {
-                (level.log2() + 9.5) / 9.7
-            } else {
-                position
-            };
-            let code = rgb.map(|x| (x / peak * radius).clamp(0., 1.));
-            return (code, pack(code));
-        };
+        let log = self.log;
         let level = level.min(log.white / peak);
         let linear = rgb.map(|x| x * level);
         let raw = log.curve.encode(linear);
@@ -153,36 +112,31 @@ impl Training for Model {
 // The optimizer uses a fixed code displacement scale across transfers.
 // The lookup table gives a piecewise-linear decode and its exact derivative.
 pub enum Decoder {
-    Code,
     Tloge,
     Table(Vec<[f32; 2]>),
 }
 const N: usize = 65536;
 impl Decoder {
-    pub fn new(log: Option<LogCurve>) -> Self {
-        match log {
-            None => Self::Code,
-            Some(l) if l.curve == FILMLIGHT_TLOGE => Self::Tloge,
-            Some(l) => {
-                let decode = |i: usize| l.curve.decode([i as f64 / N as f64; 3])[0];
-                let mut y = decode(0);
-                Self::Table(
-                    (0..N)
-                        .map(|i| {
-                            let z = decode(i + 1);
-                            let row = [y as f32, ((z - y) * N as f64) as f32];
-                            y = z;
-                            row
-                        })
-                        .collect(),
-                )
-            }
+    pub fn new(l: LogCurve) -> Self {
+        if l.curve == FILMLIGHT_TLOGE {
+            return Self::Tloge;
         }
+        let decode = |i: usize| l.curve.decode([i as f64 / N as f64; 3])[0];
+        let mut y = decode(0);
+        Self::Table(
+            (0..N)
+                .map(|i| {
+                    let z = decode(i + 1);
+                    let row = [y as f32, ((z - y) * N as f64) as f32];
+                    y = z;
+                    row
+                })
+                .collect(),
+        )
     }
     #[inline]
     pub fn value_slope(&self, x: f32) -> (f32, f32) {
         match self {
-            Self::Code => (x, 1.),
             Self::Tloge => {
                 let b = 0.080010495;
                 let c = 0.004879809;
@@ -204,29 +158,13 @@ impl Decoder {
 mod tests {
     use super::*;
     #[test]
-    fn inference_uses_only_source_labels() {
-        let name = std::path::Path::new("arri-wg4-logc4_to_slog3.cube");
-        assert_eq!(detect(name, "").unwrap().name, "logc4");
-        assert_eq!(
-            detect(name, "# Shaper: FilmLight (filmlight-egamut2-tloge)")
-                .unwrap()
-                .name,
-            "tloge"
-        );
-        assert!(detect(std::path::Path::new("generic_to_tloge.cube"), "").is_none());
-        assert!(detect(std::path::Path::new("unlabelled.cube"), "# look like logc4").is_none());
-    }
-    #[test]
     fn input_encoding_is_independent_of_display_grid() {
-        let code = Model::default();
         let log = Model {
-            log: Some(parse("logc4").unwrap()),
+            log: parse("logc4").unwrap(),
             asymmetric: false,
             adaptive: None,
         };
         let rgb = [0.1, 0.5, 0.9];
-        assert_eq!(code.sample(rgb, 0.25), (rgb, 1.));
-        assert_eq!(Decoder::new(None).value_slope(0.42), (0.42, 1.));
         assert_ne!(log.sample(rgb, 0.25).0, rgb);
         for x in rgb {
             assert_eq!(log.warp(x), x);
@@ -245,7 +183,7 @@ mod tests {
         for name in names() {
             let l = parse(name).unwrap();
             let model = Model {
-                log: Some(l),
+                log: l,
                 asymmetric: false,
                 adaptive: None,
             };
