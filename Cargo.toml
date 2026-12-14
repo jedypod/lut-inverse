@@ -2,6 +2,7 @@
 name = "lut-inverse"
 version = "0.1.0"
 edition = "2024"
+default-run = "lut-inverse"
 license = "MIT OR Apache-2.0"
 description = "Fit smooth inverse 3D LUTs with regularized least squares or cubic B-splines on the CPU"
 repository = "https://github.com/jedypod/lut-inverse"
@@ -11,3 +12,16 @@ anyhow = "1"
 clap = { version = "4", features = ["derive"] }
 mucolor = "0.1.0"
 rayon = "1"
+eframe = { version = "0.33.3", optional = true, default-features = false, features = ["default_fonts", "glow", "x11", "wayland"] }
+rfd = { version = "0.15.4", optional = true }
+
+[features]
+gui = ["dep:eframe", "dep:rfd", "dep:guth-wayland-dnd"]
+
+[[bin]]
+name = "lut-inverse-gui"
+path = "src/gui/main.rs"
+required-features = ["gui"]
+
+[target.'cfg(target_os = "linux")'.dependencies]
+guth-wayland-dnd = { version = "0.3.1", optional = true }
