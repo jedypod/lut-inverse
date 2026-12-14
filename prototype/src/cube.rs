@@ -167,6 +167,9 @@ impl Cube {
         })
     }
     pub fn sample(&self, x: Rgb) -> Rgb {
+        if self.cubic {
+            return crate::spline::sample(self, x.map(warp));
+        }
         let mut y = [0.; 3];
         for (i, w) in tetra(self.n, if self.shaped { x.map(warp) } else { x }) {
             for (v, c) in y.iter_mut().zip(self.data[i]) {
