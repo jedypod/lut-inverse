@@ -1,5 +1,6 @@
 mod cpu;
 mod grid;
+mod quality;
 mod transfer;
 use anyhow::{Context, Result, ensure};
 use clap::{Parser, ValueEnum};
@@ -32,6 +33,7 @@ Clipped colours cannot be uniquely recovered.
 
 Examples
   lut-inverse forward.cube inverse.cube
+  lut-inverse forward.cube inverse.cube --auto
   lut-inverse forward.cube inverse.cube --input-transfer logc4
   lut-inverse forward.cube smooth.cube --method spline --input-transfer tloge --asymmetric-grid"
 )]
@@ -42,12 +44,19 @@ struct Args {
     /// New output CUBE. Use tetrahedral interpolation.
     #[arg(required_unless_present = "list_input_transfers")]
     output: Option<PathBuf>,
+    /// Compare uniform and adaptive grids for both methods on separate colour ramps.
+    ///
+    /// Reads a labelled log transfer from a Shaper comment or a source_to_output
+    /// filename if possible. Use --input-transfer to override. May output a combined
+    /// 1D + 3D CUBE. Costs several fits. Use the default for plain 3D output.
+    #[arg(long,conflicts_with_all=["method","asymmetric_grid","adaptive_grid","bake_size"])]
+    auto: bool,
     /// Regularized weighted least squares or a cubic B-spline fit baked to 3D samples.
     #[arg(long, value_enum, default_value = "wls")]
     method: Method,
     /// Log encoding of the FORWARD LUT's input, e.g. tloge, logc4 or acescct.
     ///
-    /// Omit for uniform WLS sampling and fitting in code values. Supply a known log
+    /// Outside --auto, omit for uniform WLS sampling and fitting in code values. Supply a known log
     /// curve to sample by scene exposure and weight the WLS fit. Spline refinement
     /// then measures relative scene-linear errors. No gamut information is needed.
     /// This never applies a log curve to the inverse's display input.
@@ -71,7 +80,7 @@ struct Args {
     /// Force curvature-based spacing for the chosen method. Requires combined CUBE support.
     ///
     /// A pilot fit estimates where the inverse bends. This may improve RMS error
-    /// while making isolated changes sharper.
+    /// while making isolated changes sharper. Use --auto to compare alternatives.
     #[arg(long, conflicts_with = "asymmetric_grid")]
     adaptive_grid: bool,
     /// Fit lattice edge, 5 to 97.
@@ -210,6 +219,62 @@ fn finish(mut c: Cube, f: &Cube, model: &Model, cubic: bool, edge: usize) -> Res
     );
     Ok(c)
 }
+fn choose(args: &Args, f: &Cube, log: Option<LogCurve>) -> Result<(Cube, Model)> {
+    let check = quality::Check::new(f, log);
+    let mut reference = None;
+    let mut winner = None;
+    let mut best = f64::INFINITY;
+    for cubic in [false, true] {
+        let uniform = Model {
+            log,
+            ..Default::default()
+        };
+        let seed = fit(args, f, &uniform, cubic)?;
+        let adaptive = Model {
+            log,
+            asymmetric: false,
+            adaptive: Some(grid::GridMap::estimate(&seed)),
+        };
+        for (model, pilot) in [(uniform, Some(seed)), (adaptive, None)] {
+            let c = match pilot {
+                Some(c) => c,
+                None => fit(args, f, &model, cubic)?,
+            };
+            let c = match finish(c, f, &model, cubic, 129) {
+                Ok(c) => c,
+                Err(e) if winner.is_some() => {
+                    eprintln!("Skipping failed candidate: {e}");
+                    continue;
+                }
+                Err(e) => return Err(e),
+            };
+            let q = check.measure(f, &c, &model);
+            let base = reference.get_or_insert_with(|| q.clone());
+            let cost = q.cost(base);
+            let name = match (cubic, model.adaptive.is_some()) {
+                (false, false) => "wls-uniform",
+                (false, true) => "wls-adaptive",
+                (true, false) => "spline-uniform",
+                (true, true) => "spline-adaptive",
+            };
+            let [a, b, t, p] = q.relative(base);
+            eprintln!(
+                "{name} scene={a:.4} display={b:.4} tail={t:.4} peak={p:.4} cost={cost:.4} grey_loss={}",
+                q.grey_loss(base)
+            );
+            if cost < best * 0.99 {
+                best = cost;
+                winner = Some((c, model, name, q.worst_display_rms()));
+            }
+        }
+    }
+    let (c, model, name, error) = winner.context("no finite inverse candidate")?;
+    eprintln!("Selected {name}, worst validation ramp display RMS {error:.6}");
+    if model.adaptive.is_some() {
+        eprintln!("Load both the embedded 1D curve and the 3D LUT together.");
+    }
+    Ok((c, model))
+}
 fn run(args: Args) -> Result<()> {
     if args.list_input_transfers {
         for name in transfer::names() {
@@ -228,19 +293,44 @@ fn run(args: Args) -> Result<()> {
     );
     ensure!((2..=203).contains(&edge), "--bake-size must be 2..203");
     let input = args.input.as_ref().context("missing input")?;
-    let f = Cube::read(input)?;
-    let log = args.input_transfer;
-    let mut model = Model {
-        log,
-        asymmetric: args.asymmetric_grid,
-        adaptive: None,
-    };
-    let mut c = fit(&args, &f, &model, cubic)?;
-    if args.adaptive_grid {
-        model.adaptive = Some(grid::GridMap::estimate(&c));
-        c = fit(&args, &f, &model, cubic)?;
+    let text = std::fs::read_to_string(input).with_context(|| input.display().to_string())?;
+    let log = args.input_transfer.or_else(|| {
+        if args.auto {
+            transfer::detect(input, &text)
+        } else {
+            None
+        }
+    });
+    if args.auto {
+        let source = if args.input_transfer.is_some() {
+            "explicit"
+        } else if log.is_some() {
+            "inferred from label"
+        } else {
+            "no recognized label"
+        };
+        eprintln!(
+            "Input transfer {} ({source})",
+            log.map_or("code values", |l| l.name)
+        );
     }
-    let mut c = finish(c, &f, &model, cubic, edge)?;
+    let f = Cube::parse(&text).with_context(|| input.display().to_string())?;
+    drop(text);
+    let (mut c, model) = if args.auto {
+        choose(&args, &f, log)?
+    } else {
+        let mut model = Model {
+            log,
+            asymmetric: args.asymmetric_grid,
+            adaptive: None,
+        };
+        let mut c = fit(&args, &f, &model, cubic)?;
+        if args.adaptive_grid {
+            model.adaptive = Some(grid::GridMap::estimate(&c));
+            c = fit(&args, &f, &model, cubic)?;
+        }
+        (finish(c, &f, &model, cubic, edge)?, model)
+    };
     c.shaped = model.asymmetric;
     let label = model.log.map_or("forward input codes", |l| l.name);
     if let Some(grid) = &model.adaptive {
@@ -276,6 +366,11 @@ mod tests {
         let a = Args::try_parse_from(["lut-inverse", "in.cube", "out.cube"]).unwrap();
         assert!(a.method == Method::Wls && a.input_transfer.is_none() && !a.asymmetric_grid);
         assert!(Args::try_parse_from(["lut-inverse", "in.cube"]).is_err());
+        assert!(Args::try_parse_from(["lut-inverse", "a", "b", "--auto"]).is_ok());
+        for option in ["--adaptive-grid", "--asymmetric-grid"] {
+            assert!(Args::try_parse_from(["lut-inverse", "a", "b", "--auto", option]).is_err());
+        }
+        assert!(Args::try_parse_from(["lut-inverse", "--list-input-transfers"]).is_ok());
         for name in [
             "linear",
             "srgb",

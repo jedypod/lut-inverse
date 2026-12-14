@@ -54,6 +54,38 @@ pub fn parse(name: &str) -> Result<LogCurve, String> {
     })
 }
 
+// Only interpret explicit source labels. The output name after "_to_"
+// never determines the forward input encoding.
+pub fn detect(path: &std::path::Path, text: &str) -> Option<LogCurve> {
+    let header = text.lines().take(64).find_map(|line| {
+        let line = line.trim().strip_prefix('#')?.trim();
+        let (key, value) = line.split_once(':')?;
+        if !matches!(
+            key.trim().to_ascii_lowercase().as_str(),
+            "shaper" | "input transfer" | "input-transfer"
+        ) {
+            return None;
+        }
+        let value = value.trim();
+        let name = value
+            .rsplit_once('(')
+            .map_or(value, |(_, v)| v.trim_end_matches(')'));
+        parse(name)
+            .ok()
+            .or_else(|| parse(name.rsplit('-').next()?).ok())
+    });
+    if header.is_some() {
+        return header;
+    }
+    let file = path.file_stem()?.to_str()?.to_ascii_lowercase();
+    let (source, _) = file.split_once("_to_")?;
+    let suffix = source.rsplit(['-', '_']).next()?;
+    match source {
+        "awg-logc" => parse("logc3").ok(),
+        _ => parse(source).or_else(|_| parse(suffix)).ok(),
+    }
+}
+
 #[derive(Default)]
 pub struct Model {
     pub log: Option<LogCurve>,
@@ -171,6 +203,19 @@ impl Decoder {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn inference_uses_only_source_labels() {
+        let name = std::path::Path::new("arri-wg4-logc4_to_slog3.cube");
+        assert_eq!(detect(name, "").unwrap().name, "logc4");
+        assert_eq!(
+            detect(name, "# Shaper: FilmLight (filmlight-egamut2-tloge)")
+                .unwrap()
+                .name,
+            "tloge"
+        );
+        assert!(detect(std::path::Path::new("generic_to_tloge.cube"), "").is_none());
+        assert!(detect(std::path::Path::new("unlabelled.cube"), "# look like logc4").is_none());
+    }
     #[test]
     fn input_encoding_is_independent_of_display_grid() {
         let code = Model::default();
