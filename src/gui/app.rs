@@ -9,13 +9,13 @@ use std::{path::PathBuf, sync::mpsc::TryRecvError, time::Duration};
 const BG: Color32 = Color32::from_rgb(23, 26, 31);
 const CARD: Color32 = Color32::from_rgb(32, 37, 44);
 const FIELD: Color32 = Color32::from_rgb(43, 50, 59);
-const ACCENT: Color32 = Color32::from_rgb(110, 222, 193);
+const ACCENT: Color32 = Color32::from_rgb(223, 156, 104);
 const SOFT: Color32 = Color32::from_rgb(165, 177, 191);
 const TEXT: Color32 = Color32::from_rgb(234, 239, 245);
-const WARNING: Color32 = Color32::from_rgb(255, 178, 121);
+const WARNING: Color32 = Color32::from_rgb(255, 146, 117);
 
-#[derive(Default)]
 pub struct App {
+    logo: TextureHandle,
     drops: crate::drops::Drops,
     args: Args,
     input_size: Option<usize>,
@@ -64,38 +64,12 @@ fn picker(ui: &mut Ui, key: &str, current: &str, draw: impl FnOnce(&mut Ui)) {
         .selected_text(current)
         .show_ui(ui, draw);
 }
-fn logo(ui: &mut Ui) {
-    let (r, _) = ui.allocate_exact_size(vec2(32., 34.), Sense::hover());
-    let at = |x, y| r.min + vec2(x, y);
-    let top = at(16., 1.);
-    let l = at(1., 9.);
-    let m = at(16., 17.);
-    let right = at(31., 9.);
-    for (points, color) in [
-        (vec![top, right, m, l], ACCENT),
-        (
-            vec![l, m, at(16., 33.), at(1., 25.)],
-            Color32::from_rgb(49, 143, 135),
-        ),
-        (
-            vec![m, right, at(31., 25.), at(16., 33.)],
-            Color32::from_rgb(78, 182, 164),
-        ),
-    ] {
-        ui.painter().add(Shape::convex_polygon(
-            points,
-            color,
-            Stroke::new(1.50_f32, BG),
-        ));
-    }
-    ui.painter()
-        .line_segment([at(8.5, 5.), at(23.5, 13.)], Stroke::new(1.50_f32, BG));
-    ui.painter()
-        .line_segment([at(23.5, 13.), at(23.5, 29.)], Stroke::new(1.50_f32, BG));
-}
-
 impl App {
-    pub fn new(cc: &eframe::CreationContext<'_>, input: Option<PathBuf>) -> Self {
+    pub fn new(
+        cc: &eframe::CreationContext<'_>,
+        logo: TextureHandle,
+        input: Option<PathBuf>,
+    ) -> Self {
         let ctx = &cc.egui_ctx;
         ctx.set_visuals(Visuals::dark());
         ctx.style_mut(|s| {
@@ -113,12 +87,21 @@ impl App {
             s.visuals.widgets.inactive.weak_bg_fill = FIELD;
             s.visuals.widgets.inactive.bg_fill = FIELD;
             s.visuals.widgets.inactive.fg_stroke.color = TEXT;
-            s.visuals.selection.bg_fill = Color32::from_rgb(26, 104, 94);
+            s.visuals.selection.bg_fill = Color32::from_rgb(130, 72, 37);
             s.visuals.selection.stroke.color = TEXT;
         });
         let mut app = Self {
             drops: crate::drops::Drops::attach(cc),
-            ..Self::default()
+            logo,
+            args: Args::default(),
+            input_size: None,
+            query: String::new(),
+            advanced: false,
+            job: None,
+            notice: None,
+            cancelled: false,
+            finished: None,
+            closing: false,
         };
         if let Some(path) = input {
             app.load(ctx, path);
@@ -547,7 +530,7 @@ impl App {
                 ui.add(
                     ProgressBar::new(done as f32 / total as f32)
                         .text(format!("{done} / {total} iterations"))
-                        .fill(ACCENT),
+                        .fill(ui.visuals().selection.bg_fill),
                 );
             }
             return;
@@ -671,7 +654,7 @@ impl eframe::App for App {
                 .auto_shrink([false, false])
                 .show(ui, |ui| {
                     ui.horizontal(|ui| {
-                        logo(ui);
+                        ui.image((self.logo.id(), vec2(36., 36.)));
                         ui.label(RichText::new("LUT Inverse").size(23.).strong());
                         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                             ui.colored_label(SOFT, format!("v{}", env!("CARGO_PKG_VERSION")));

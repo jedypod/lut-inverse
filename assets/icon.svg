@@ -1,9 +1,23 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 256 256" width="256" height="256">
   <rect x="4" y="4" width="248" height="248" rx="54" fill="#171a1f"/>
-  <g stroke="#171a1f" stroke-width="8" stroke-linejoin="round">
-    <path d="M128 25 222 76 128 128 34 76Z" fill="#6edec1"/>
-    <path d="M34 76 128 128 128 231 34 179Z" fill="#318f87"/>
-    <path d="M128 128 222 76 222 179 128 231Z" fill="#4eb6a4"/>
-    <path d="M81 50 175 102 175 205" fill="none"/>
+  <!-- The right face expands into a spray of displaced samples. -->
+  <g fill="none" stroke="#a35e35" stroke-width="5" stroke-linecap="round">
+    <path d="M131 65 Q156 48 174 26 M166 85 L215 58 M160 128 L226 115 M157 169 Q187 175 210 196 M131 194 L160 224"/>
+  </g>
+  <g fill="#bb7146">
+    <circle cx="30" cy="85" r="11"/><circle cx="30" cy="128" r="11"/><circle cx="30" cy="171" r="11"/>
+    <circle cx="65" cy="105" r="12"/><circle cx="65" cy="148" r="12"/><circle cx="65" cy="191" r="12"/>
+  </g>
+  <g fill="#e39d68">
+    <circle cx="100" cy="125" r="13"/><circle cx="100" cy="168" r="13"/><circle cx="100" cy="211" r="13"/>
+    <circle cx="134" cy="104" r="10"/><circle cx="139" cy="148" r="10"/><circle cx="134" cy="194" r="10"/>
+    <circle cx="170" cy="84" r="8"/><circle cx="177" cy="125" r="8"/><circle cx="166" cy="172" r="8"/>
+  </g>
+  <g fill="#ffca90">
+    <circle cx="65" cy="65" r="11"/><circle cx="100" cy="45" r="11"/>
+    <circle cx="100" cy="85" r="11"/><circle cx="136" cy="62" r="9"/>
+    <circle cx="174" cy="26" r="7"/><circle cx="215" cy="58" r="9"/>
+    <circle cx="226" cy="115" r="10"/><circle cx="210" cy="196" r="9"/><circle cx="160" cy="224" r="7"/>
+    <circle cx="207" cy="152" r="6"/><circle cx="202" cy="91" r="5"/>
   </g>
 </svg>
