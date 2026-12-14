@@ -22,7 +22,8 @@ pub struct App {
     query: String,
     advanced: bool,
     job: Option<Job>,
-    error: Option<String>,
+    notice: Option<(&'static str, String)>,
+    cancelled: bool,
     finished: Option<Completed>,
     closing: bool,
 }
@@ -30,6 +31,7 @@ pub struct App {
 struct Completed {
     file: PathBuf,
     summary: String,
+    timings: String,
     command: Option<String>,
 }
 
@@ -130,7 +132,7 @@ impl App {
         self.args.output = None;
         self.args.output_format = None;
         self.finished = None;
-        self.error = None;
+        self.cancelled = false;
         self.query.clear();
         self.input_size = None;
         self.job = Some(Job::start(ctx.clone(), self.args.clone(), true));
@@ -166,20 +168,28 @@ impl App {
                     continue;
                 }
                 Event::Inspected(n) => self.input_size = Some(n),
-                Event::Written(file, bytes) => {
+                Event::Written(export) => {
+                    self.notice = export
+                        .warning
+                        .map(|message| ("Saved with clipping", message));
                     let size = self.args.export_edge().unwrap_or(self.args.size);
                     self.finished = Some(Completed {
-                        file,
+                        file: export.path,
+                        timings: format!(
+                            "Serialize {:.3} s   ·   Write {:.3} s",
+                            export.serialization.as_secs_f64(),
+                            export.write.as_secs_f64()
+                        ),
                         summary: format!(
                             "{size}³   ·   {:.2} MB   ·   {:.2} s",
-                            bytes as f64 / 1e6,
+                            export.bytes as f64 / 1e6,
                             job.started.elapsed().as_secs_f64()
                         ),
                         command: command(&self.args),
                     });
                 }
-                Event::Failed(message) => self.error = Some(message),
-                Event::Cancelled => self.error = Some("Cancelled. No LUT written.".into()),
+                Event::Failed(message) => self.notice = Some(("LUT Inverse error", message)),
+                Event::Cancelled => self.cancelled = true,
             }
             break;
         }
@@ -542,17 +552,6 @@ impl App {
             }
             return;
         }
-        if let Some(err) = &self.error {
-            let mut dismiss = false;
-            ui.horizontal(|ui| {
-                dismiss = ui.small_button("Dismiss").clicked();
-                ui.add(Label::new(RichText::new(err).color(WARNING)).truncate())
-                    .on_hover_text(err);
-            });
-            if dismiss {
-                self.error = None;
-            }
-        }
         if let Some(done) = self.finished.clone() {
             ui.horizontal(|ui| {
                 ui.colored_label(ACCENT, "Saved");
@@ -564,11 +563,12 @@ impl App {
             })
             .response
             .on_hover_text(done.file.display().to_string());
+            ui.colored_label(SOFT, &done.timings);
             ui.horizontal(|ui| {
                 if ui.button("Show in folder").clicked()
                     && let Err(e) = reveal(&done.file)
                 {
-                    self.error = Some(e.to_string());
+                    self.notice = Some(("Could not open folder", e.to_string()));
                 }
                 if let Some(cmd) = &done.command
                     && ui.button("Copy CLI command").on_hover_text(cmd).clicked()
@@ -594,6 +594,8 @@ impl App {
                 },
                 e.to_string(),
             )
+        } else if self.cancelled {
+            (SOFT, "Cancelled. No LUT written.".into())
         } else if self.args.adaptive_grid || self.args.asymmetric_grid {
             (
                 SOFT,
@@ -618,7 +620,7 @@ impl App {
                 )
                 .clicked()
             {
-                self.error = None;
+                self.cancelled = false;
                 self.job = Some(Job::start(ui.ctx().clone(), self.args.clone(), false));
             }
             let cmd = command(&self.args);
@@ -649,11 +651,11 @@ impl eframe::App for App {
             ctx.send_viewport_cmd(ViewportCommand::CancelClose);
         }
         let dropped = self.drops.poll(ctx);
-        if self.job.is_none() {
+        if self.job.is_none() && self.notice.is_none() {
             match dropped {
                 Ok(Some(file)) => self.load(ctx, file),
                 Ok(None) => {}
-                Err(message) => self.error = Some(message),
+                Err(message) => self.notice = Some(("LUT Inverse error", message)),
             }
         }
         let busy = self.job.is_some();
@@ -695,7 +697,36 @@ impl eframe::App for App {
             self.finished = None;
             ctx.request_repaint();
         }
-        if !busy && self.drops.hovering(ctx) {
+        if let Some((title, message)) = &self.notice {
+            let dialog = Modal::new(Id::new("notice")).show(ctx, |ui| {
+                ui.set_width((ctx.content_rect().width() - 72.).clamp(240., 440.));
+                ui.add_space(5.);
+                ui.heading(RichText::new(*title).color(WARNING));
+                ui.separator();
+                ScrollArea::vertical()
+                    .max_height(ctx.content_rect().height() * 0.55)
+                    .show(ui, |ui| {
+                        ui.add(Label::new(message).wrap().selectable(true));
+                    });
+                ui.add_space(6.);
+                ui.horizontal(|ui| {
+                    if ui.button("Copy message").clicked() {
+                        ctx.copy_text(message.clone());
+                    }
+                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                        if ui
+                            .add(Button::new(RichText::new("Dismiss").color(BG)).fill(ACCENT))
+                            .clicked()
+                        {
+                            ui.close();
+                        }
+                    });
+                });
+            });
+            if dialog.should_close() {
+                self.notice = None;
+            }
+        } else if !busy && self.drops.hovering(ctx) {
             let p = ctx.layer_painter(LayerId::new(Order::Foreground, Id::new("drop")));
             let rect = ctx.content_rect().shrink(4.);
             p.rect(

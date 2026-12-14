@@ -28,6 +28,8 @@ Open **LUT Inverse** on macOS or run `lut-inverse-gui` on Linux or Windows.
 
 The fit runs on a background thread. You can cancel during fitting or open the output folder after completion. **Copy CLI** copies an equivalent command for PowerShell on Windows or a POSIX shell on macOS and Linux.
 
+Errors appear in a dialog with a **Copy message** button. The GUI and CLI report **Serialize** for formatting the LUT in memory and **Write** for creating the file and handing the buffer to the OS. Write time excludes any later background flush to physical storage. A typical 65³ CUBE needs about 10 MB of temporary buffer space.
+
 ## Paths and formats
 
 | Command | Output |
@@ -48,7 +50,7 @@ An explicit destination extension selects the format. If you also pass `--output
 
 The fitter expects a single 3D transform. CUB, CSP and 3DL inputs may contain identity pre-LUTs. VF accepts an absent or identity global transform using Nuke's grid scaling. Bake non-identity input stages into a normalized 3D LUT first. The embedded grid maps on nonuniform exports are for playback.
 
-For 3DL, the reader estimates 8, 10, 12 or 16 bits from the largest code using OpenColorIO's thresholds. The writer uses 16-bit integers and rejects out-of-range values or an ambiguous peak. Use a floating-point destination for unquantized output. Keeping a format preserves the file type. Headers, metadata and integer precision can change.
+For 3DL, the reader estimates 8, 10, 12 or 16 bits from the largest code using OpenColorIO's thresholds. The writer clips channels to 0–1 before rounding to 16-bit integers. If clipping occurs, a warning gives the original range and the number of affected RGB grid points. Non-finite values and ambiguous bit depth still prevent 3DL export. Choose CUBE, CUB, CSP or VF to preserve values outside 0–1. Keeping a format preserves the file type. Headers, metadata and integer precision can change.
 
 ## Choosing a fit
 

@@ -1,7 +1,6 @@
 use eframe::egui::Context;
-use lut_inverse::{Args, Progress, generate, inspect};
+use lut_inverse::{Args, Export, Progress, generate_with_stats, inspect};
 use std::{
-    path::PathBuf,
     sync::{
         Arc,
         atomic::{AtomicBool, Ordering},
@@ -13,7 +12,7 @@ use std::{
 pub enum Event {
     Inspected(usize),
     Progress(Progress),
-    Written(PathBuf, u64),
+    Written(Export),
     Cancelled,
     Failed(String),
 }
@@ -36,24 +35,24 @@ impl Job {
         // Show the busy state and start the UI's 100 ms polling cycle.
         ctx.request_repaint();
         std::thread::spawn(move || {
+            let mut stopped = false;
             let result = if inspect_only {
                 inspect(args.input.as_deref().unwrap()).map(Event::Inspected)
             } else {
-                generate(&args, &mut |step| {
-                    anyhow::ensure!(!flag.load(Ordering::Acquire), "Cancelled");
+                generate_with_stats(&args, &mut |step| {
+                    if flag.load(Ordering::Acquire) {
+                        stopped = true;
+                        anyhow::bail!("Cancelled");
+                    }
                     // The UI drains these together. Keep cancellation independent
                     // of the frame rate and avoid waking the renderer per iteration.
                     let _ = tx.send(Event::Progress(step));
                     Ok(())
                 })
-                .map(|path| {
-                    let bytes = path.metadata().map(|m| m.len()).unwrap_or_default();
-                    Event::Written(path, bytes)
-                })
+                .map(Event::Written)
             };
             let _ = tx.send(match result {
-                Ok(Event::Written(path, len)) => Event::Written(path, len),
-                _ if flag.load(Ordering::Acquire) => Event::Cancelled,
+                _ if stopped || (inspect_only && flag.load(Ordering::Acquire)) => Event::Cancelled,
                 Ok(event) => event,
                 Err(e) => Event::Failed(format!("{e:#}")),
             });
@@ -84,7 +83,7 @@ impl Job {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use lut_inverse::{Method, parse_transfer};
+    use lut_inverse::{Method, generate, parse_transfer};
     use std::fs;
 
     #[test]
@@ -121,8 +120,9 @@ mod tests {
         for event in job.events {
             match event {
                 Event::Progress(Progress::Iteration { done: 100, .. }) => solves += 1,
-                Event::Written(path, _) => {
-                    assert_eq!(path, output);
+                Event::Written(export) => {
+                    assert_eq!(export.path, output);
+                    assert_eq!(export.bytes as u64, output.metadata().unwrap().len());
                     written = true;
                 }
                 Event::Failed(e) => panic!("{e}"),
@@ -133,6 +133,12 @@ mod tests {
         assert_eq!(solves, 2);
         assert_eq!(fs::read(&output).unwrap(), fs::read(expected).unwrap());
         fs::remove_file(&output).unwrap();
+        let result = generate(&args, &mut |p| {
+            anyhow::ensure!(!matches!(p, Progress::Writing), "stop before creating file");
+            Ok(())
+        });
+        assert_eq!(result.unwrap_err().to_string(), "stop before creating file");
+        assert!(!output.exists());
         args.method = Method::Spline;
         let result = generate(&args, &mut |p| {
             anyhow::ensure!(!matches!(p, Progress::Iteration { done: 1, .. }), "stop");
