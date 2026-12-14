@@ -1,0 +1,26 @@
+[package]
+name = "lut-inverse"
+version = "0.1.0"
+edition = "2024"
+
+[lib]
+test = false
+doctest = false
+
+[[bin]]
+name = "lut-inverse"
+path = "src/main.rs"
+required-features = ["research"]
+
+[features]
+default = ["research"]
+research = ["gpu", "dep:png"]
+gpu = ["dep:wgpu", "dep:pollster", "dep:bytemuck"]
+
+[dependencies]
+anyhow = "1"
+bytemuck = {version="1", optional=true}
+clap = {version="4", features=["derive"]}
+png = {version="0.18", optional=true}
+pollster = {version="0.4", optional=true}
+wgpu = {optional=true, version="27", default-features=false, features=["std","parking_lot","vulkan","wgsl"]}
