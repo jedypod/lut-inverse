@@ -1,0 +1,11 @@
+[package]
+name = "lut-inverse"
+version = "0.1.0-dev"
+edition = "2024"
+
+[dependencies]
+anyhow = "1"
+clap = { version = "4", features = ["derive"] }
+engine = { package = "lut-inverse", path = "prototype", default-features = false }
+mucolor = { path = "vendor/mucolor" }
+rayon = "1"
