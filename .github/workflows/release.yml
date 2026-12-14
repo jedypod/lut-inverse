@@ -4,6 +4,11 @@ on:
   push:
     tags: ['v[0-9]*']
   workflow_dispatch:
+    inputs:
+      publish:
+        description: Publish release from the existing tag matching the Cargo.toml version
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -13,20 +18,37 @@ jobs:
     runs-on: ubuntu-24.04
     outputs:
       version: ${{ steps.manifest.outputs.version }}
+      commit: ${{ steps.manifest.outputs.commit }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+          fetch-depth: 0
       - id: manifest
-        name: Check tag against Cargo.toml
+        name: Resolve the source commit and check the release tag
+        env:
+          PUBLISH: ${{ github.event_name == 'push' || inputs.publish }}
         shell: bash
         run: |
           version=$(cargo metadata --locked --no-deps --format-version 1 | jq -er '.packages[0].version')
-          if [[ "$GITHUB_EVENT_NAME" == push && "$GITHUB_REF_NAME" != "v$version" ]]; then
+          tag="v$version"
+          commit=$(git rev-parse HEAD)
+          if [[ "$GITHUB_REF_TYPE" == tag && "$GITHUB_REF_NAME" != "$tag" ]]; then
             echo "::error::Expected tag v$version for this Cargo.toml"
             exit 1
           fi
+          if [[ "$PUBLISH" == true ]]; then
+            if ! commit=$(git rev-parse --verify --quiet "refs/tags/$tag^{commit}"); then
+              echo "::error::Push tag $tag before publishing"
+              exit 1
+            fi
+            if [[ "$GITHUB_REF_TYPE" == tag && "$commit" != "$(git rev-parse HEAD)" ]]; then
+              echo "::error::Tag $tag has moved since this run started"
+              exit 1
+            fi
+          fi
           echo "version=$version" >> "$GITHUB_OUTPUT"
+          echo "commit=$commit" >> "$GITHUB_OUTPUT"
 
   build:
     needs: version
@@ -50,6 +72,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+          ref: ${{ needs.version.outputs.commit }}
       - name: Install Linux desktop dependencies
         if: runner.os == 'Linux'
         run: |
@@ -68,7 +91,10 @@ jobs:
           compression-level: 0
 
   publish:
-    if: github.event_name == 'push' && github.ref_type == 'tag'
+    if: (github.event_name == 'push' && github.ref_type == 'tag') || (github.event_name == 'workflow_dispatch' && inputs.publish)
+    env:
+      RELEASE_TAG: v${{ needs.version.outputs.version }}
+      BUILD_COMMIT: ${{ needs.version.outputs.commit }}
     needs: [version, build]
     runs-on: ubuntu-24.04
     permissions:
@@ -83,7 +109,7 @@ jobs:
         working-directory: dist
         shell: bash
         run: |
-          files=("lut-inverse-${GITHUB_REF_NAME#v}-"{linux-x86_64.tar.gz,windows-x86_64.zip,macos-arm64.zip,macos-x86_64.zip})
+          files=("lut-inverse-${RELEASE_TAG#v}-"{linux-x86_64.tar.gz,windows-x86_64.zip,macos-arm64.zip,macos-x86_64.zip})
           for file in "${files[@]}"; do
             case "$file" in
               *.zip) unzip -tq "$file" ;;
@@ -97,8 +123,13 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
+          current=$(gh api "repos/$GITHUB_REPOSITORY/commits/refs/tags/$RELEASE_TAG" --jq .sha)
+          if [[ "$current" != "$BUILD_COMMIT" ]]; then
+            echo "::error::Tag $RELEASE_TAG changed during the build"
+            exit 1
+          fi
           flags=(--repo "$GITHUB_REPOSITORY" --verify-tag --generate-notes)
-          if [[ "${GITHUB_REF_NAME%%+*}" == *-* ]]; then
+          if [[ "${RELEASE_TAG%%+*}" == *-* ]]; then
             flags+=(--prerelease)
           fi
-          gh release create "$GITHUB_REF_NAME" "${flags[@]}" lut-inverse-*.tar.gz lut-inverse-*.zip SHA256SUMS
+          gh release create "$RELEASE_TAG" "${flags[@]}" lut-inverse-*.tar.gz lut-inverse-*.zip SHA256SUMS
