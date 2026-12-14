@@ -1,10 +1,6 @@
 use crate::grid::{SHAPER_SIZE, Spacing};
 use anyhow::{Context, Result, ensure};
-use std::{
-    fs,
-    io::{BufWriter, Write},
-    path::Path,
-};
+use std::io::Write;
 pub type Rgb = [f64; 3];
 pub type Pixel = [f32; 4];
 pub fn pack(x: Rgb) -> Pixel {
@@ -51,10 +47,6 @@ pub struct Cube {
     pub data: Vec<Rgb>,
 }
 impl Cube {
-    pub fn read(path: &Path) -> Result<Self> {
-        let text = fs::read_to_string(path).with_context(|| path.display().to_string())?;
-        Self::parse(&text).with_context(|| path.display().to_string())
-    }
     pub fn parse(text: &str) -> Result<Self> {
         let mut n = 0usize;
         let mut data = vec![];
@@ -123,8 +115,7 @@ impl Cube {
         }
         y
     }
-    pub fn save(&self, path: &Path, label: &str, spacing: &Spacing) -> Result<()> {
-        let mut w = BufWriter::new(fs::File::create_new(path)?);
+    pub fn write_cube(&self, w: &mut impl Write, label: &str, spacing: &Spacing) -> Result<()> {
         let shaper = match spacing {
             Spacing::Uniform => None,
             Spacing::Asymmetric => Some("asymmetric-v1"),
@@ -164,7 +155,7 @@ impl Cube {
         for [r, g, b] in &self.data {
             writeln!(w, "{r:.9} {g:.9} {b:.9}")?;
         }
-        Ok(w.flush()?)
+        Ok(())
     }
 }
 #[cfg(test)]

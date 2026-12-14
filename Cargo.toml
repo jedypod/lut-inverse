@@ -3,7 +3,7 @@ name = "lut-inverse"
 version = "0.1.0"
 edition = "2024"
 license = "MIT OR Apache-2.0"
-description = "Fit smooth inverse 3D CUBE LUTs with regularized least squares or cubic B-splines on the CPU"
+description = "Fit smooth inverse 3D LUTs with regularized least squares or cubic B-splines on the CPU"
 repository = "https://github.com/jedypod/lut-inverse"
 
 [dependencies]

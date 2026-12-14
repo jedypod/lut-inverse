@@ -1,17 +1,41 @@
 # lut-inverse
 
-A CPU-only Rust utility for fitting a smooth inverse of a log-to-display 3D CUBE.
+A CPU-only Rust utility for fitting a smooth inverse of a log-to-display 3D LUT.
 
 ```sh
-lut-inverse forward.cube inverse.cube --input-transfer logc4
+lut-inverse forward.cube --input-transfer logc4
 lut-inverse --list-input-transfers
 ```
+
+This writes `forward_inverse.cube` beside the input. The CLI keeps the input format by default and refuses to overwrite existing files.
 
 Specify the **forward LUT's input log curve** for every fit. Check the transform's specification. A sampled table cannot identify its encoding uniquely, and the CLI ignores filenames and comments when choosing the transfer. Only scalar log encodings are supported. No gamut definition is needed.
 
 The curve lets the fitter sample scene exposures, downweight extreme highlights and evaluate spline errors in scene-linear units. The inverse receives display codes directly and returns estimated forward input codes. For example, if the forward LUT takes LogC4, decode the inverse output once with LogC4 to obtain linear values.
 
-Use a plain 3D CUBE with a unit domain and range, a new output path and tetrahedral playback. Tinted greys are supported. Clipping and folds can erase information permanently.
+Use a normalized 3D LUT with equal dimensions, unit domain and range, and tetrahedral playback. Tinted greys are supported. Clipping and folds can erase information permanently.
+
+## Paths and formats
+
+| Command | Output |
+|---|---|
+| `lut-inverse looks/A.v2.csp --input-transfer tloge` | `looks/A.v2_inverse.csp` |
+| `lut-inverse looks/A.v2.csp --input-transfer tloge --output-format cube` | `looks/A.v2_inverse.cube` |
+| `lut-inverse input.3dl custom.vf --input-transfer logc3` | `custom.vf` |
+
+An explicit destination extension selects the format. If you also pass `--output-format` (alias `--format`), the two must agree. An explicit destination without an extension is used as written. Extensions are case insensitive.
+
+| Read and write | Representation | Adaptive and asymmetric output |
+|---|---|---|
+| `.cube` | IRIDAS / Resolve, floating point | Yes |
+| `.cub` | Truelight, floating point | Yes |
+| `.csp` | CineSpace 3D, floating point | Yes |
+| `.vf` | Inventor / Nuke, floating point | Uniform only |
+| `.3dl` | Autodesk, integer values | Uniform only |
+
+The fitter expects a single 3D transform. CUB, CSP and 3DL inputs may contain identity pre-LUTs. VF accepts an absent or identity global transform using Nuke's grid scaling. Bake non-identity input stages into a normalized 3D LUT first. The embedded grid maps on nonuniform exports are for playback.
+
+For 3DL, the reader estimates 8, 10, 12 or 16 bits from the largest code using OpenColorIO's thresholds. The writer uses 16-bit integers and rejects out-of-range values or an ambiguous peak. Use a floating-point destination for unquantized output. Keeping a format preserves the file type. Headers, metadata and integer precision can change.
 
 ## Choosing a fit
 

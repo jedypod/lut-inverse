@@ -1,6 +1,7 @@
 mod cpu;
 mod cube;
 mod fit;
+mod formats;
 mod grid;
 mod refine;
 mod spline;
@@ -8,6 +9,7 @@ mod transfer;
 use crate::{
     cube::{Cube, unpack},
     fit::{Regularization, System},
+    formats::Format,
     refine::{Grid, Pass, Settings},
 };
 use anyhow::{Context, Result, ensure};
@@ -25,29 +27,36 @@ enum Method {
 #[derive(Parser)]
 #[command(
     version,
-    override_usage = "lut-inverse <INPUT> <OUTPUT> --input-transfer <LOG> [OPTIONS]\n       lut-inverse --list-input-transfers",
-    about = "Fit a CPU-only inverse of a normalized 3D CUBE.",
+    override_usage = "lut-inverse <INPUT> [OUTPUT] --input-transfer <LOG> [OPTIONS]\n       lut-inverse --list-input-transfers",
+    about = "Fit a CPU-only inverse of a normalized 3D LUT.",
     after_long_help = "The inverse takes the forward LUT's output codes and returns its original input codes.
-Use tetrahedral interpolation. Supply a plain 3D CUBE with a unit domain and range.
+Use tetrahedral interpolation. Supply a plain 3D LUT with a unit domain and range.
+Bake non-identity input stages into the 3D LUT before fitting.
 Looks that tint greys are supported. Grey constraints apply only when the forward
 grey ramp stays neutral and increases up to an optional white plateau.
 Clipped colours cannot be uniquely recovered.
 
-Both methods default to evenly spaced display codes in a plain 3D CUBE.
+Both methods default to evenly spaced display codes in a plain 3D LUT.
 Try spline for visible ridges, then adaptive spacing for localized errors.
-Both grid flags require a reader that applies the embedded 1D table before the 3D table.
+Both grid flags require .cube, .cub or .csp output and a reader that applies the embedded 1D table.
+3DL output quantizes normalized values to 16-bit integers.
 
 Examples
-  lut-inverse forward.cube inverse.cube --input-transfer logc4
+  lut-inverse forward.cube --input-transfer logc4
+  lut-inverse look.3dl --input-transfer logc4 --output-format cube
   lut-inverse forward.cube smooth.cube --input-transfer logc4 --method spline --adaptive-grid"
 )]
 struct Args {
-    /// Forward 3D CUBE to invert.
+    /// Forward 3D LUT (.cube, .cub, .3dl, .vf or .csp).
     #[arg(required_unless_present = "list_input_transfers")]
     input: Option<PathBuf>,
-    /// New output CUBE. Use tetrahedral interpolation.
-    #[arg(required_unless_present = "list_input_transfers")]
+    /// New LUT path. Defaults to the input path with _inverse before the extension.
+    /// An explicit extension selects the output format. Existing files are never replaced.
     output: Option<PathBuf>,
+    /// Export in another format, e.g. --output-format cube. Defaults to the input format.
+    /// An explicit output extension must agree with this option.
+    #[arg(long, visible_alias = "format", value_enum, ignore_case = true)]
+    output_format: Option<Format>,
     /// Regularized weighted least squares or a cubic B-spline fit baked to 3D samples.
     #[arg(long, value_enum, default_value = "wls")]
     method: Method,
@@ -68,7 +77,7 @@ struct Args {
     ///
     /// The default is a uniform 3D grid. This option embeds a separate asymmetric
     /// 1D curve to resolve steep changes near the display endpoints. Use only
-    /// with readers that support combined 1D + 3D CUBEs. Do not add a second curve.
+    /// with readers that support combined 1D + 3D LUTs. Do not add a second curve.
     /// This leaves fewer samples in the middle.
     #[arg(long)]
     asymmetric_grid: bool,
@@ -235,13 +244,19 @@ fn run(args: Args) -> Result<()> {
         return Ok(());
     }
     let start = Instant::now();
-    let output = args.output.as_ref().context("missing output")?;
-    ensure!(!output.try_exists()?, "choose a new output path");
+    let input = args.input.as_deref().context("missing input")?;
+    let format = Format::from_path(input)?;
+    let (output, target) = format.output(input, args.output.as_deref(), args.output_format)?;
+    target.check_grid(args.adaptive_grid || args.asymmetric_grid)?;
+    ensure!(
+        !output.try_exists()?,
+        "output already exists: {}",
+        output.display()
+    );
     let cubic = args.method == Method::Spline;
     let edge = args.export_edge()?;
-    let input = args.input.as_ref().context("missing input")?;
     let log = args.input_transfer.context("missing --input-transfer")?;
-    let f = Cube::read(input)?;
+    let f = format.read(input)?;
     let mut model = Model {
         log,
         spacing: if args.asymmetric_grid {
@@ -256,7 +271,10 @@ fn run(args: Args) -> Result<()> {
         c = fit(&args, &f, &model, cubic)?;
     }
     let c = finish(c, &f, &model, cubic, edge)?;
-    c.save(output, model.log.name, &model.spacing)?;
+    target
+        .save(&c, &output, model.log.name, &model.spacing)
+        .with_context(|| format!("writing {}", output.display()))?;
+    eprintln!("Wrote {}", output.display());
     eprintln!("Total {:.3}s", start.elapsed().as_secs_f64());
     Ok(())
 }
@@ -330,7 +348,7 @@ mod tests {
             assert!(e.to_string().contains("--input-transfer"));
         }
         assert!(
-            Args::try_parse_from(["lut-inverse", "in.cube", "--input-transfer", "logc4"]).is_err()
+            Args::try_parse_from(["lut-inverse", "in.cube", "--input-transfer", "logc4"]).is_ok()
         );
         for method in ["wls", "spline"] {
             assert!(!parse(&["--method", method]).unwrap().adaptive_grid);
