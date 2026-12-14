@@ -1,0 +1,8 @@
+[Desktop Entry]
+Type=Application
+Name=LUT Inverse
+Comment=Generate a smooth inverse of a 3D LUT
+Exec=lut-inverse-gui %f
+Icon=lut-inverse
+Terminal=false
+Categories=Graphics;Photography;

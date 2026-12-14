@@ -15,6 +15,19 @@ The curve lets the fitter sample scene exposures, downweight extreme highlights 
 
 Use a normalized 3D LUT with equal dimensions, unit domain and range, and tetrahedral playback. Tinted greys are supported. Clipping and folds can erase information permanently.
 
+## Desktop app
+
+Open **LUT Inverse** on macOS or run `lut-inverse-gui` on Linux or Windows.
+
+1. Drop a single LUT onto the window or click the input area to browse.
+2. Choose the forward LUT's **Input transfer**. Type to filter the list. Loading a new file clears this choice.
+3. Start with **Weighted LS**, **Uniform** spacing and **65³**. Advanced settings let you change the bake size, sampling and regularization.
+4. Check **Save to** and click **Generate inverse LUT**. The default keeps the source format and adds `_inverse` beside the original. Choose another path if the destination exists.
+
+<img src="assets/desktop.png" width="440" alt="LUT Inverse ready to fit an OpenDRT LUT with FilmLight T-LogE and uniform weighted least squares">
+
+The fit runs on a background thread. You can cancel during fitting or open the output folder after completion. **Copy CLI** copies an equivalent command for PowerShell on Windows or a POSIX shell on macOS and Linux.
+
 ## Paths and formats
 
 | Command | Output |
@@ -67,7 +80,19 @@ cargo clippy --release --locked --all-targets -- -D warnings
 
 The executable is in the Cargo target directory under `release/lut-inverse` or `release/lut-inverse.exe`. Set `RAYON_NUM_THREADS` to limit parallelism. Run `lut-inverse --help` for fit and bake sizes, sampling and regularization.
 
-The CLI and CPU fitting code live in a single crate under `src/`. The log curves come from [mucolor 0.1.0 on crates.io](https://crates.io/crates/mucolor/0.1.0) under its [MIT licence](licenses/mucolor-MIT.txt).
+### Building the desktop app
+
+The default build includes only the CLI. Both executables use the same CPU fitter. The GUI uses OpenGL to draw the window. Linux supports X11 and Wayland and uses the XDG desktop portal for file dialogs.
+
+```sh
+cargo build --release --locked --features gui --bins
+cargo test --release --locked --features gui
+cargo run --release --locked --features gui --bin lut-inverse-gui -- forward.cube
+```
+
+Omit `-- forward.cube` to start with an empty window. Run `python3 packaging/desktop.py` on each target OS to build and package both executables under the Cargo target directory in `dist/`. Linux archives include an optional desktop entry and icon. The macOS app uses an ad hoc signature for local testing and has no notarization.
+
+The log curves come from [mucolor 0.1.0 on crates.io](https://crates.io/crates/mucolor/0.1.0) under its [MIT licence](licenses/mucolor-MIT.txt).
 
 ## License
 
