@@ -61,18 +61,10 @@ pub struct Model {
 }
 impl Training for Model {
     fn warp(&self, x: f64) -> f64 {
-        if self.asymmetric {
-            cube::warp(x)
-        } else {
-            x
-        }
+        if self.asymmetric { cube::warp(x) } else { x }
     }
     fn undo(&self, x: f64) -> f64 {
-        if self.asymmetric {
-            cube::undo(x)
-        } else {
-            x
-        }
+        if self.asymmetric { cube::undo(x) } else { x }
     }
     fn sample(&self, rgb: Rgb, exposure: f64) -> (Rgb, f64) {
         let Some(log) = self.log else {
