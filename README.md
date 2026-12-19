@@ -112,7 +112,7 @@ The log curves come from [mucolor 0.1.0 on crates.io](https://crates.io/crates/m
 
 ## GitHub releases
 
-The [Desktop release workflow](.github/workflows/release.yml) tests and packages the CLI and GUI on Linux x86-64, Windows x86-64, macOS Apple Silicon and macOS Intel. To test the builds without publishing, choose **Actions → Desktop release → Run workflow** on GitHub and leave **Publish release** unchecked. Download the archives from the run summary.
+The [Desktop release workflow](.github/workflows/release.yml) tests and packages the CLI and GUI on Linux x86-64 (built in `manylinux_2_28` for glibc 2.28+, covering RHEL/Rocky 8 and 9+), Windows x86-64, macOS Apple Silicon and macOS Intel. To test the builds without publishing, choose **Actions → Desktop release → Run workflow** on GitHub and leave **Publish release** unchecked. Download the archives from the run summary.
 
 To publish, first commit and push the release version in `Cargo.toml` and `Cargo.lock` along with the workflow. Tag that commit with `v` followed by the exact package version. For version 0.1.0, run these commands from the release commit.
 

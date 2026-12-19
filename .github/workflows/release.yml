@@ -73,15 +73,80 @@ jobs:
         with:
           persist-credentials: false
           ref: ${{ needs.version.outputs.commit }}
-      - name: Install Linux desktop dependencies
+      - name: Test and package Linux binaries in manylinux_2_28
         if: runner.os == 'Linux'
+        shell: bash
         run: |
-          sudo apt-get update
-          sudo apt-get install -y libwayland-dev libxkbcommon-dev libgl1-mesa-dev
-      - run: rustup toolchain install stable --profile minimal --no-self-update
+          docker run --rm \
+            -u "$(id -u):$(id -g)" \
+            -v "$PWD:/work" \
+            -w /work \
+            -e HOME=/tmp \
+            -e RUSTUP_HOME=/tmp/.rustup \
+            -e CARGO_HOME=/tmp/.cargo \
+            -e RUSTUP_TOOLCHAIN="$RUSTUP_TOOLCHAIN" \
+            -e CARGO_TARGET_DIR=/work/target \
+            quay.io/pypa/manylinux_2_28_x86_64 \
+            bash -euo pipefail -c '
+              curl --proto "=https" --tlsv1.2 -sSf https://sh.rustup.rs \
+                | sh -s -- -y --profile minimal --default-toolchain "$RUSTUP_TOOLCHAIN" --no-modify-path
+              export PATH="$CARGO_HOME/bin:$PATH"
+              cargo test --locked --release --features gui
+              python=$(compgen -G "/opt/python/cp3*-cp3*[0-9]/bin/python3" | sort -V | tail -n 1)
+              "$python" packaging/desktop.py
+            '
+      - name: Verify Linux glibc and shared library compatibility
+        if: runner.os == 'Linux'
+        shell: bash
+        run: |
+          python3 - <<'PY'
+          import re, subprocess, sys
+
+          allowed_libs = {
+              "libc.so.6",
+              "libm.so.6",
+              "libdl.so.2",
+              "libpthread.so.0",
+              "librt.so.1",
+              "libgcc_s.so.1",
+              "ld-linux-x86-64.so.2",
+          }
+          max_glibc = (2, 28)
+
+          for binary in ("target/release/lut-inverse", "target/release/lut-inverse-gui"):
+              needed = re.findall(
+                  r"Shared library: \[([^\]]+)\]",
+                  subprocess.check_output(["readelf", "-dW", binary], text=True),
+              )
+              unexpected = sorted(set(needed) - allowed_libs)
+              if unexpected:
+                  sys.exit(f"{binary}: unexpected shared libraries: {', '.join(unexpected)}")
+
+              ver_out = subprocess.check_output(["readelf", "-VW", binary], text=True)
+              tags = re.findall(r"Name:\s+(GLIBC_\S+)", ver_out)
+              if not tags:
+                  sys.exit(f"{binary}: no GLIBC version tags found")
+              versions = []
+              for tag in tags:
+                  match = re.fullmatch(r"GLIBC_([0-9]+(?:\.[0-9]+)*)", tag)
+                  if not match:
+                      sys.exit(f"{binary}: unexpected GLIBC version tag: {tag}")
+                  versions.append(tuple(int(part) for part in match.group(1).split(".")))
+              highest = max(versions)
+              print(f"{binary}: NEEDED={needed}, max GLIBC={'.'.join(map(str, highest))}")
+              if highest > max_glibc:
+                  sys.exit(
+                      f"{binary}: requires GLIBC_{'.'.join(map(str, highest))} > GLIBC_{'.'.join(map(str, max_glibc))}"
+                  )
+          PY
+      - name: Install Rust toolchain
+        if: runner.os != 'Linux'
+        run: rustup toolchain install stable --profile minimal --no-self-update
       - name: Test CLI and desktop app
+        if: runner.os != 'Linux'
         run: cargo test --locked --release --features gui
       - name: Package both executables
+        if: runner.os != 'Linux'
         run: ${{ runner.os == 'Windows' && 'python' || 'python3' }} packaging/desktop.py
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
