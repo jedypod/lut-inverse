@@ -37,6 +37,7 @@ pub struct Grid {
     pub indices: Vec<[u32; 4]>,
     pub weights: Vec<Pixel>,
     pub targets: Vec<Pixel>,
+    pub confidence: Vec<f32>,
     pub base: Vec<Pixel>,
     pub starts: Vec<u32>,
     pub links: Vec<[u32; 2]>,
@@ -69,6 +70,7 @@ impl Grid {
             indices: vec![],
             weights: vec![],
             targets: vec![],
+            confidence: vec![],
             base: base.data.iter().copied().map(pack).collect(),
             starts: vec![0; base.data.len() + 1],
             links: vec![],
@@ -101,10 +103,34 @@ impl Grid {
                             (rgb, level)
                         };
                         let (code, target) = training.ramp(rgb, level);
-                        let y = f.sample(code).map(|v| training.spacing.warp(v));
+                        let y_raw = f.sample(code);
+                        let y = y_raw.map(|v| training.spacing.warp(v));
+                        let x_base = if cubic {
+                            crate::spline::sample(base, y)
+                        } else {
+                            base.sample(y)
+                        };
+                        let y_base = f.sample(x_base);
+                        let dx = x_base
+                            .into_iter()
+                            .zip(code)
+                            .map(|(a, b)| (a - b) * (a - b))
+                            .sum::<f64>()
+                            .sqrt();
+                        let dy = y_base
+                            .into_iter()
+                            .zip(y_raw)
+                            .map(|(a, b)| (a - b) * (a - b))
+                            .sum::<f64>()
+                            .sqrt();
+                        // Discount samples that collide from another many-to-one clipped
+                        // branch when the base inverse already reproduces the display colour.
+                        let excess = (dx - 0.035 - 3.5 * dy).max(0.);
+                        let conf = 1. / (1. + (excess / 0.025).powi(2));
                         let mut count = |a: usize, w: f64| {
                             grid.starts[a + 1] += 1;
-                            mass[a] += w * if outer == 0 { 1. } else { primaries as f64 };
+                            mass[a] +=
+                                w * conf * conf * if outer == 0 { 1. } else { primaries as f64 };
                         };
                         if cubic {
                             let (j, t) = crate::spline::support(n, y);
@@ -120,6 +146,7 @@ impl Grid {
                             }
                         }
                         grid.targets.push(target);
+                        grid.confidence.push(conf as f32);
                     }
                 }
             }

@@ -102,10 +102,11 @@ pub fn refine(
             .for_each(|(i, (e, d))| {
                 let y = predict(g, i, &nodes);
                 let t = g.targets[i];
+                let conf = g.confidence[i];
                 for c in 0..3 {
                     let (value, slope) = decoder.value_slope(y[c]);
-                    e[c] = value * t[3] - t[c];
-                    d[c] = B * slope * t[3];
+                    e[c] = conf * (value * t[3] - t[c]);
+                    d[c] = conf * B * slope * t[3];
                 }
             });
         grad.par_iter_mut()

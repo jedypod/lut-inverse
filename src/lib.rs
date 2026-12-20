@@ -164,16 +164,14 @@ fn bake(c: &Cube, n: usize) -> Cube {
         .collect();
     Cube { n, data }
 }
-fn fit(args: &Args, f: &Cube, model: &Model, cubic: bool, report: &mut Report<'_>) -> Result<Cube> {
-    let reg = if cubic {
-        Regularization {
-            adaptive: true,
-            neutral: 4.,
-            boundary: 1.,
-        }
-    } else {
-        Regularization::default()
-    };
+fn fit(
+    args: &Args,
+    f: &Cube,
+    model: &Model,
+    _cubic: bool,
+    report: &mut Report<'_>,
+) -> Result<Cube> {
+    let reg = Regularization::default();
 
     let now = Instant::now();
     report(Progress::Stage("Assembling system"))?;
@@ -198,6 +196,7 @@ fn finish(
     report: &mut Report<'_>,
 ) -> Result<Cube> {
     if cubic {
+        let base_data = c.data.clone();
         let now = Instant::now();
         let cfg = Settings {
             curvature: 2.,
@@ -234,7 +233,7 @@ fn finish(
                 protect: 0.,
                 primaries: 0.,
                 fidelity: 1.,
-                coupling: 0.5,
+                coupling: 2.,
                 ..cfg
             },
             report,
@@ -252,6 +251,31 @@ fn finish(
             },
             report,
         )?;
+        // Pre-emphasize narrow gamut-boundary ridges where cubic B-spline averaging
+        // across adjacent cells would otherwise severely degrade forward reprojection.
+        let n = c.n;
+        let snapshot = Cube {
+            n,
+            data: c.data.clone(),
+        };
+        c.data.par_iter_mut().enumerate().for_each(|(i, ctrl)| {
+            let pos = [i % n, i / n % n, i / n / n].map(|k| k as f64 / (n - 1) as f64);
+            let y_raw = pos.map(|v| model.spacing.undo(v));
+            let s = spline::sample(&snapshot, pos);
+            let dist = |a: [f64; 3], b: [f64; 3]| {
+                ((a[0] - b[0]).powi(2) + (a[1] - b[1]).powi(2) + (a[2] - b[2]).powi(2)).sqrt()
+            };
+            let err_spl = dist(f.sample(s), y_raw);
+            let err_wls = dist(f.sample(base_data[i]), y_raw);
+            let degrade = err_spl - err_wls;
+            if degrade > 0.02 {
+                let t = ((degrade - 0.02) / 0.06).clamp(0., 1.);
+                let gate = t * t * (3. - 2. * t);
+                for ch in 0..3 {
+                    ctrl[ch] += 1.2 * gate * (base_data[i][ch] - s[ch]);
+                }
+            }
+        });
         if fit::can_pin_grey(f) {
             spline::grey_shaped(f, &mut c, 5., 1e6, |x| model.spacing.undo(x))?;
         }
