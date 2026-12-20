@@ -19,6 +19,7 @@ pub enum Format {
     ThreeDl,
     Vf,
     Csp,
+    Spi3d,
 }
 
 impl Format {
@@ -29,7 +30,7 @@ impl Format {
             .unwrap_or_default();
         Self::from_str(ext, true).map_err(|_| {
             anyhow::anyhow!(
-                "unsupported LUT extension on {} (expected .cube, .cub, .3dl, .vf or .csp)",
+                "unsupported LUT extension on {} (expected .cube, .cub, .3dl, .vf, .csp or .spi3d)",
                 path.display()
             )
         })
@@ -89,6 +90,7 @@ impl Format {
             Self::Csp => cinespace(text),
             Self::Vf => inventor(text),
             Self::ThreeDl => three_dl(text),
+            Self::Spi3d => spi3d(text),
         }
     }
 
@@ -126,7 +128,11 @@ impl Format {
             }
         }
         // Nine decimal places, three channels and separators for a typical float row.
-        let stride = if self == Self::ThreeDl { 18 } else { 36 };
+        let stride = match self {
+            Self::ThreeDl => 18,
+            Self::Spi3d => 48,
+            _ => 36,
+        };
         let mut bytes = Vec::with_capacity(c.data.len() * stride + 1024);
         self.write(c, &mut bytes, label, spacing)?;
         Ok((bytes, warning))
@@ -142,6 +148,18 @@ impl Format {
         let unit = |i: usize| i as f64 / (len - 1) as f64;
         match self {
             Self::Cube => return c.write_cube(w, label, spacing),
+            Self::Spi3d => {
+                writeln!(w, "SPILUT 1.0\n3 3\n{n} {n} {n}")?;
+                for r in 0..n {
+                    for g in 0..n {
+                        for b in 0..n {
+                            let [rv, gv, bv] = c.data[(b * n + g) * n + r];
+                            writeln!(w, "{r} {g} {b} {rv:.9} {gv:.9} {bv:.9}")?;
+                        }
+                    }
+                }
+                return Ok(());
+            }
             Self::Cub => {
                 writeln!(
                     w,
@@ -281,27 +299,33 @@ fn tag(line: &str) -> (&str, &str) {
 const SHAPED: &str = "non-identity input shaper. Supply a normalized plain 3D LUT";
 
 fn truelight(text: &str) -> Result<Cube> {
-    let mut lines = text.lines().map(str::trim).filter(|s| !s.is_empty());
+    let mut lines = text
+        .lines()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .peekable();
     ensure!(
-        lines
-            .next()
-            .is_some_and(|s| s.to_ascii_lowercase().starts_with("# truelight cube")),
+        lines.next().is_some_and(|s| {
+            s.trim_start_matches('#')
+                .trim()
+                .to_ascii_lowercase()
+                .starts_with("truelight cube")
+        }),
         "expected Truelight Cube header"
     );
     let mut n = None;
     let mut len = None;
     while let Some(line) = lines.next() {
-        let (key, val) = tag(line
-            .strip_prefix('#')
-            .context("expected Truelight header field")?
-            .trim());
+        let commented = line.starts_with('#');
+        let stripped = line.strip_prefix('#').unwrap_or(line).trim();
+        let (key, val) = tag(stripped);
         match key.to_ascii_lowercase().as_str() {
             "width" => {
                 ensure!(n.is_none(), "duplicate width");
                 n = Some(dimension(val)?);
             }
             "idims" | "odims" => ensure!(val == "3", "expected RGB LUT"),
-            "lutlength" => {
+            "lutlength" | "length" => {
                 let count = val.parse::<usize>()?;
                 ensure!(
                     len.is_none() && (2..=1048576).contains(&count),
@@ -312,18 +336,25 @@ fn truelight(text: &str) -> Result<Cube> {
             "inputlut" => {
                 let edge = n.context("missing width")?;
                 let count = len.context("missing lutLength")?;
-                for i in 0..count {
-                    let row = floats::<3>(lines.next().context("incomplete InputLUT")?)?;
+                let mut i = 0usize;
+                while i < count {
+                    let row_line = lines.next().context("incomplete InputLUT")?;
+                    if row_line.starts_with('#') {
+                        continue;
+                    }
+                    let row = floats::<3>(row_line)?;
                     let expected = i as f64 / (count - 1) as f64 * (edge - 1) as f64;
                     ensure!(row.iter().all(|v| (v - expected).abs() < 1e-5), SHAPED);
+                    i += 1;
                 }
                 len = None;
             }
-            "cube" => {
+            "cube" | "lut" => {
                 ensure!(len.is_none(), "missing InputLUT");
                 return truelight_table(lines, n.context("missing width")?);
             }
-            _ => {}
+            _ if commented => {}
+            _ => bail!("unknown Truelight field '{key}'"),
         }
     }
     bail!("missing Cube section")
@@ -331,7 +362,12 @@ fn truelight(text: &str) -> Result<Cube> {
 fn truelight_table<'a>(lines: impl Iterator<Item = &'a str>, n: usize) -> Result<Cube> {
     table(
         lines
-            .take_while(|s| !s.eq_ignore_ascii_case("# end"))
+            .take_while(|s| {
+                !s.strip_prefix('#')
+                    .unwrap_or(s)
+                    .trim()
+                    .eq_ignore_ascii_case("end")
+            })
             .filter(|s| !s.starts_with('#')),
         n,
     )
@@ -446,10 +482,26 @@ fn three_dl(text: &str) -> Result<Cube> {
     let mut data = Vec::new();
     let mut peak = 0;
     let mut shaper = false;
+    let mut mesh_decl: Option<(usize, u32)> = None;
     for line in clean(text) {
         let (key, rest) = tag(line);
         match key.to_ascii_lowercase().as_str() {
-            "3dmesh" | "mesh" | "lut8" => continue,
+            "3dmesh" | "lut8" => continue,
+            "mesh" => {
+                ensure!(
+                    data.is_empty() && !shaper && mesh_decl.is_none(),
+                    "unexpected 3DL Mesh header"
+                );
+                let mut parts = rest.split_whitespace();
+                let k: u32 = parts.next().context("missing 3DL Mesh exponent")?.parse()?;
+                let bits: u32 = parts.next().context("missing 3DL Mesh depth")?.parse()?;
+                ensure!(
+                    parts.next().is_none() && k <= 8 && (1..=16).contains(&bits),
+                    "invalid 3DL Mesh header"
+                );
+                mesh_decl = Some(((1usize << k) + 1, (1u32 << bits) - 1));
+                continue;
+            }
             "gamma" => {
                 ensure!(rest.parse::<f64>()? == 1., "unsupported 3DL gamma");
                 continue;
@@ -457,13 +509,19 @@ fn three_dl(text: &str) -> Result<Cube> {
             _ => {}
         }
         let mut words = line.split_whitespace();
-        let mut rgb = [0.; 3];
-        for v in &mut rgb {
-            let x = words.next().context("short 3DL row")?.parse::<u16>()? as u32;
-            peak = peak.max(x);
-            *v = x as f64;
-        }
-        if words.next().is_some() {
+        let first_three = [words.next(), words.next(), words.next()];
+        if let [Some(a), Some(b), Some(c)] = first_three
+            && words.next().is_none()
+        {
+            ensure!(data.len() < 256usize.pow(3), "too many 3DL entries");
+            let mut rgb = [0.; 3];
+            for (v, tok) in rgb.iter_mut().zip([a, b, c]) {
+                let x = tok.parse::<u16>()? as u32;
+                peak = peak.max(x);
+                *v = x as f64;
+            }
+            data.push(rgb);
+        } else {
             ensure!(
                 !shaper && data.is_empty(),
                 "unexpected 3DL shaper or extra fields"
@@ -472,6 +530,7 @@ fn three_dl(text: &str) -> Result<Cube> {
                 .split_whitespace()
                 .map(str::parse::<u16>)
                 .collect::<Result<Vec<_>, _>>()?;
+            ensure!(values.len() >= 2, "short 3DL row");
             let max = code_max(*values.iter().max().unwrap() as u32)? as f64;
             let step = max / (values.len() - 1) as f64;
             ensure!(
@@ -482,10 +541,6 @@ fn three_dl(text: &str) -> Result<Cube> {
                 SHAPED
             );
             shaper = true;
-            peak = 0;
-        } else {
-            ensure!(data.len() < 256usize.pow(3), "too many 3DL entries");
-            data.push(rgb);
         }
     }
     let n = (data.len() as f64).cbrt().round() as usize;
@@ -493,11 +548,60 @@ fn three_dl(text: &str) -> Result<Cube> {
         (2..=256).contains(&n) && n.pow(3) == data.len(),
         "incomplete 3DL grid"
     );
-    let scale = code_max(peak)? as f64;
+    let scale = if let Some((mesh_n, full_scale)) = mesh_decl {
+        ensure!(mesh_n == n, "3DL row count does not match Mesh dimension");
+        ensure!(peak <= full_scale, "3DL value exceeds declared Mesh depth");
+        full_scale as f64
+    } else {
+        code_max(peak)? as f64
+    };
     for v in data.iter_mut().flatten() {
         *v /= scale;
     }
     red_fastest(data, n)
+}
+
+fn spi3d(text: &str) -> Result<Cube> {
+    let mut lines = clean(text);
+    ensure!(
+        lines
+            .next()
+            .is_some_and(|s| s.eq_ignore_ascii_case("spilut 1.0")),
+        "expected SPILUT 1.0 header"
+    );
+    ensure!(
+        floats::<2>(lines.next().context("missing SPI3D channel counts")?)? == [3., 3.],
+        "expected 3 3 SPI3D channel counts"
+    );
+    let n = dimension(lines.next().context("missing SPI3D dimensions")?)?;
+    let total = n.pow(3);
+    let mut data = vec![[0.; 3]; total];
+    let mut seen = vec![false; total];
+    let mut count = 0usize;
+    for line in lines {
+        let mut words = line.split_whitespace();
+        let mut coords = [0usize; 3];
+        for c in &mut coords {
+            *c = words.next().context("short SPI3D row")?.parse()?;
+            ensure!(*c < n, "SPI3D coordinate out of bounds");
+        }
+        let mut rgb = [0f64; 3];
+        for v in &mut rgb {
+            *v = words.next().context("short SPI3D row")?.parse()?;
+            ensure!(v.is_finite(), "nonfinite entry");
+        }
+        ensure!(words.next().is_none(), "extra fields");
+        let idx = (coords[2] * n + coords[1]) * n + coords[0];
+        ensure!(!seen[idx], "duplicate SPI3D coordinate");
+        seen[idx] = true;
+        data[idx] = rgb;
+        count += 1;
+    }
+    ensure!(
+        count == total,
+        "expected {total} SPI3D entries, got {count}"
+    );
+    Ok(Cube { n, data })
 }
 
 #[cfg(test)]
@@ -616,8 +720,40 @@ mod tests {
         assert!(three_dl("0 0 0\n4095 4095 4095").is_err());
         assert!(cinespace("CSPLUTV100\n3D\n0\n0\n0\n2 2 3").is_err());
         assert!(cinespace("CSPLUTV100\n3D\n0\n0\n0\n2 2 2\nNaN 0 0").is_err());
-        for fmt in [Format::Vf, Format::ThreeDl] {
+        for fmt in [Format::Vf, Format::ThreeDl, Format::Spi3d] {
             assert!(fmt.check_grid(true).is_err());
+        }
+    }
+
+    #[test]
+    fn spi3d_uncommented_truelight_and_explicit_3dl_mesh() {
+        let rgb = [0.25, 0.5, 0.75];
+        // SPI3D accepts arbitrary explicit coordinate ordering (e.g. red-fastest) and rejects duplicates/OOB.
+        let mut spi = String::from("SPILUT 1.0\n# comment\n3 3\n2 2 2\n");
+        for b in 0..2 {
+            for g in 0..2 {
+                for r in 0..2 {
+                    spi.push_str(&format!("{r} {g} {b} {r}.0 {g}.0 {b}.0\n"));
+                }
+            }
+        }
+        assert_eq!(spi3d(&spi).unwrap().sample(rgb), rgb);
+        assert!(spi3d("SPILUT 1.0\n3 3\n2 2 2\n0 0 0 0 0 0\n0 0 0 0 0 0").is_err());
+        assert!(spi3d("SPILUT 1.0\n3 3\n2 2 2\n0 0 2 0 0 0").is_err());
+
+        // Uncommented Truelight .cub dialect (`iDims`, `oDims`, `width`, `LUT`, `end`).
+        let cub = "Truelight Cube v2.0\niDims 3\noDims 3\nwidth 2 2 2\nLUT\n0 0 0\n1 0 0\n0 1 0\n1 1 0\n0 0 1\n1 0 1\n0 1 1\n1 1 1\nend\n";
+        assert_eq!(truelight(cub).unwrap().sample(rgb), rgb);
+
+        // Explicit 12-bit 3DL Mesh header scales dark tables whose peak is below 12-bit threshold.
+        let mut dl_dark = String::from("3DMESH\nMesh 0 12\n0 1023\n");
+        for i in 0..8 {
+            let [r, g, b] = [i / 4, i / 2 % 2, i % 2].map(|v| v * 400);
+            dl_dark.push_str(&format!("{r} {g} {b}\n"));
+        }
+        let sampled = three_dl(&dl_dark).unwrap().sample(rgb);
+        for (got, want) in sampled.into_iter().zip(rgb.map(|v| v * 400. / 4095.)) {
+            assert!((got - want).abs() < 1e-12);
         }
     }
 }

@@ -60,7 +60,7 @@ Examples
   lut-inverse forward.cube smooth.cube --input-transfer logc4 --method spline --adaptive-grid"
 )]
 pub struct Args {
-    /// Forward 3D LUT (.cube, .cub, .3dl, .vf or .csp).
+    /// Forward 3D LUT (.cube, .cub, .3dl, .vf, .csp or .spi3d).
     #[arg(required_unless_present = "list_input_transfers")]
     pub input: Option<PathBuf>,
     /// New LUT path. Defaults to the input path with _inverse before the extension.

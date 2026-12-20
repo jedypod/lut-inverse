@@ -1,12 +1,13 @@
 use lut_inverse::{Args, Format, Method};
 use std::path::Path;
 
-pub const FORMATS: [(Format, &str); 5] = [
+pub const FORMATS: [(Format, &str); 6] = [
     (Format::Cube, "cube"),
     (Format::Cub, "cub"),
     (Format::ThreeDl, "3dl"),
     (Format::Vf, "vf"),
     (Format::Csp, "csp"),
+    (Format::Spi3d, "spi3d"),
 ];
 
 pub fn extension(fmt: Format) -> &'static str {

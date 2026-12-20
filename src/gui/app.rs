@@ -247,7 +247,7 @@ impl App {
             ui.painter().text(
                 rect.center() + vec2(0., 14.),
                 Align2::CENTER_CENTER,
-                "CUBE    /    CUB    /    3DL    /    VF    /    CSP",
+                "CUBE   /   CUB   /   3DL   /   VF   /   CSP   /   SPI3D",
                 FontId::proportional(12.),
                 SOFT,
             );
@@ -336,7 +336,7 @@ impl App {
                     let compatible = i == 0
                         || !matches!(
                             self.args.destination(),
-                            Ok((_, Format::ThreeDl | Format::Vf))
+                            Ok((_, Format::ThreeDl | Format::Vf | Format::Spi3d))
                         );
                     ui.add_enabled_ui(compatible, |ui| {
                         ui.selectable_value(&mut index, i, choices[i])

@@ -60,12 +60,13 @@ An explicit destination extension selects the format. If you also pass `--output
 | `.cube` | IRIDAS / Resolve, floating point | Yes |
 | `.cub` | Truelight, floating point | Yes |
 | `.csp` | CineSpace 3D, floating point | Yes |
+| `.spi3d` | Sony Pictures Imageworks 3D, floating point | Uniform only |
 | `.vf` | Inventor / Nuke, floating point | Uniform only |
 | `.3dl` | Autodesk, integer values | Uniform only |
 
-The fitter expects a single 3D transform. CUB, CSP and 3DL inputs may contain identity pre-LUTs. VF accepts an absent or identity global transform using Nuke's grid scaling. Bake non-identity input stages into a normalized 3D LUT first. The embedded grid maps on nonuniform exports are for playback.
+The fitter expects a single 3D transform. CUB, CSP and 3DL inputs may contain identity pre-LUTs. VF accepts an absent or identity global transform using Nuke's grid scaling. SPI3D accepts explicit vertex coordinates in any row order. Bake non-identity input stages into a normalized 3D LUT first. The embedded grid maps on nonuniform exports are for playback.
 
-For 3DL, the reader estimates 8, 10, 12 or 16 bits from the largest code using OpenColorIO's thresholds. The writer clips channels to 0–1 before rounding to 16-bit integers. If clipping occurs, a warning gives the original range and the number of affected RGB grid points. Non-finite values and ambiguous bit depth still prevent 3DL export. Choose CUBE, CUB, CSP or VF to preserve values outside 0–1. Keeping a format preserves the file type. Headers, metadata and integer precision can change.
+For 3DL, the reader honours an explicit `Mesh` bit depth when present or estimates 8, 10, 12 or 16 bits from the largest code using OpenColorIO's thresholds. The writer clips channels to 0–1 before rounding to 16-bit integers. If clipping occurs, a warning gives the original range and the number of affected RGB grid points. Non-finite values and ambiguous bit depth still prevent 3DL export. Choose CUBE, CUB, CSP, SPI3D or VF to preserve values outside 0–1. Keeping a format preserves the file type. Headers, metadata and integer precision can change.
 
 ## Choosing a fit
 
