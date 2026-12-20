@@ -23,6 +23,7 @@ eframe = { version = "0.33.3", optional = true, default-features = false, featur
 rfd = { version = "0.15.4", optional = true }
 
 [features]
+default = ["gui"]
 gui = ["dep:eframe", "dep:rfd", "dep:guth-wayland-dnd"]
 
 [[bin]]
