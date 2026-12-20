@@ -10,7 +10,7 @@ lut-inverse --list-input-transfers
 
 This writes `forward_inverse.cube` beside the input. The CLI keeps the input format by default and refuses to overwrite existing files.
 
-`--input-transfer` is optional. When omitted, the fitter uses a **generic camera log curve** (`generic`) built from a smooth slope-constrained `asinh` curve (`white = 256`, `y(0) = 0.085`, `slope(0) = 4.5`) with wide highlight headroom similar to ARRI LogC4. When you know the **forward LUT's exact input log curve**, pass `--input-transfer <LOG>` for closer exposure and toe weighting. Only scalar log encodings are supported. No gamut definition is needed.
+`--input-transfer` is optional. When omitted, the fitter uses a **generic camera log curve** (`generic`) built from a smooth slope-constrained `asinh` curve calibrated to the forward LUT's shadow toe, mid-grey and highlight ceiling. When you know the **forward LUT's exact input log curve**, pass `--input-transfer <LOG>` for closer exposure and toe weighting. Only scalar log encodings are supported. No gamut definition is needed.
 
 The curve lets the fitter sample scene exposures, downweight extreme highlights and evaluate spline errors in scene-linear units. The inverse receives display codes directly and returns estimated forward input codes. For example, if the forward LUT takes LogC4, decode the inverse output once with LogC4 to obtain linear values.
 

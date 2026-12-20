@@ -46,8 +46,9 @@ grey ramp stays neutral and increases up to an optional white plateau.
 Clipped colours cannot be uniquely recovered.
 
 When --input-transfer is omitted, fitting uses a smooth slope-constrained asinh
-camera log curve with wide highlight headroom similar to ARRI LogC4. Specify
---input-transfer when you know the forward LUT's exact input log encoding.
+camera log curve whose shadow toe, midtone and highlight ceiling are calibrated
+to the forward LUT. Specify --input-transfer when you know the forward LUT's
+exact input log encoding.
 
 Both methods default to evenly spaced display codes in a plain 3D LUT.
 Try spline for visible ridges, then adaptive spacing for localized errors.
@@ -75,11 +76,12 @@ pub struct Args {
     pub method: Method,
     /// Log encoding of the FORWARD LUT's input, e.g. tloge, logc4 or acescct.
     ///
-    /// Optional. Defaults to a smooth slope-constrained asinh camera log curve with
-    /// wide highlight headroom similar to ARRI LogC4. The fitter uses this curve to
-    /// sample scene exposures, weight the WLS fit and measure relative scene-linear
-    /// errors in spline refinement. The inverse receives display codes directly. No
-    /// gamut definition is needed. Only log curves are supported. See --list-input-transfers.
+    /// Optional. Defaults to a smooth slope-constrained asinh camera log curve
+    /// calibrated to the forward LUT's shadow toe, midtone and highlight ceiling.
+    /// The fitter uses this curve to sample scene exposures, weight the WLS fit and
+    /// measure relative scene-linear errors in spline refinement. The inverse receives
+    /// display codes directly. No gamut definition is needed. Only log curves are
+    /// supported. See --list-input-transfers.
     #[arg(long, value_name = "LOG", value_parser = transfer::parse)]
     pub input_transfer: Option<LogCurve>,
     /// List accepted log transfer names and exit.
@@ -372,9 +374,9 @@ pub fn generate_with_stats(args: &Args, report: &mut Report<'_>) -> Result<Expor
     let input = args.input.as_deref().context("missing input")?;
     let cubic = args.method == Method::Spline;
     let edge = args.export_edge()?;
-    let log = args.effective_transfer();
     report(Progress::Stage("Reading LUT"))?;
     let f = Format::from_path(input)?.read(input)?;
+    let log = args.effective_transfer().for_lut(&f);
     let mut model = Model {
         log,
         spacing: if args.asymmetric_grid {

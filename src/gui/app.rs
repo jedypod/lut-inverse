@@ -301,7 +301,7 @@ impl App {
                 self.query.clear();
             }
             response.response.on_hover_text(
-                "Optional. Defaults to a smooth asinh camera log curve (ARRI LogC4-like headroom), or choose the forward LUT's exact log encoding.",
+                "Optional. Defaults to a smooth asinh camera log curve calibrated to the forward LUT's toe and highlight range, or choose the exact log encoding.",
             );
         });
     }
