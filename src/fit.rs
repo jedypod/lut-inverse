@@ -131,6 +131,7 @@ impl System {
             .collect();
         let mut h = vec![[0f64; WIDTH]; size];
         let mut b = vec![[0.; 3]; size];
+        let mut mass = vec![0f64; size];
         let mut rng = Pcg::new();
         let colors: Vec<_> = (0..count)
             .map(|_| [rng.draw(), rng.draw(), rng.draw()])
@@ -149,6 +150,7 @@ impl System {
             let spread = 1. - x.into_iter().fold(1., f64::min) / peak;
             let weight = importance * (1. + reg.neutral * (1. - smooth(spread / 0.7)));
             for (i, a) in samples {
+                mass[i] += importance * a;
                 for (v, c) in b[i].iter_mut().zip(code) {
                     *v += weight * a * c;
                 }
@@ -157,6 +159,59 @@ impl System {
                 }
             }
         }
+        // Fill display cells starved of extreme primaries and 2-channel HSV boundary edges
+        // (e.g. saturated purple/magenta/cyan/yellow) in two coverage-gated tiers: first
+        // nonnegative, then signed wide-gamut toe excursions ([0, encode(0))).
+        let scale_m = (count as f64 * 65f64.powi(3)) / (1_200_000. * size as f64);
+        let m0 = 0.5 * scale_m;
+        let mut fill_mass = vec![0f64; size];
+        for signed in [false, true] {
+            let crush = |u: f64| u.powi(6) - if signed { 0.20 * (1. - u).powi(6) } else { 0. };
+            for idx in 0..count {
+                let u = [rng.draw(), rng.draw(), rng.draw()];
+                let x = if idx % 2 == 0 {
+                    u.map(crush)
+                } else {
+                    let c = (idx / 2) % 3;
+                    std::array::from_fn(|k| if k == c { crush(u[k]) } else { u[k] })
+                };
+                let exposure = rng.draw();
+                let peak = x.into_iter().fold(0., f64::max);
+                if peak <= 0. {
+                    continue;
+                }
+                let (code, importance) = training.sample(x, exposure);
+                if !code.into_iter().all(f64::is_finite) {
+                    continue;
+                }
+                let samples = tetra(n, f.sample(code).map(|v| training.spacing.warp(v)));
+                let m: f64 = samples.iter().map(|&(i, a)| a * mass[i]).sum();
+                if m >= m0 {
+                    continue;
+                }
+                let gate = (1. - m / m0).powi(2);
+                let spread = (1. - x.into_iter().fold(peak, f64::min) / peak).clamp(0., 1.);
+                let weight = gate * importance * (1. + reg.neutral * (1. - smooth(spread / 0.7)));
+                for (i, a) in samples {
+                    fill_mass[i] += gate * importance * a;
+                    for (v, c) in b[i].iter_mut().zip(code) {
+                        *v += weight * a * c;
+                    }
+                    for (j, d) in samples {
+                        add(i, j, weight * a * d)
+                    }
+                }
+            }
+            for (m, fm) in mass.iter_mut().zip(&mut fill_mass) {
+                *m += *fm;
+                *fm = 0.;
+            }
+        }
+        drop(fill_mass);
+        let cov: Vec<f64> = mass
+            .into_iter()
+            .map(|m| (m / (0.02 * scale_m)).clamp(0., 1.))
+            .collect();
         let penalty = |i: usize| {
             if !reg.adaptive {
                 return lambda;
@@ -164,23 +219,28 @@ impl System {
             let x = [i % n, i / n % n, i / n / n].map(|k| k as f64 / (n - 1) as f64);
             lambda * strength(x)
         };
-        // Accumulate lambda D^T D from valid axial second differences.
+        // Accumulate lambda D^T D inside covered gamut; attenuate curvature across empty
+        // out-of-gamut boundaries so unreachable pockets cannot torque in-gamut knees.
         for stride in [1, n, n * n] {
             for i in 0..size {
                 if reg.boundary > 0. && i / stride % n == n - 1 {
-                    let low = (i % n).min(i / n % n).min(i / n / n);
-                    let chroma = smooth((1. - low as f64 / (n - 1) as f64) / 0.18);
-                    let coeff = reg.boundary * chroma;
                     let j = i - stride;
-                    add(i, i, coeff);
-                    add(j, j, coeff);
-                    add(i, j, -coeff);
-                    add(j, i, -coeff);
+                    let c = cov[i].min(cov[j]);
+                    if c > 0. {
+                        let low = (i % n).min(i / n % n).min(i / n / n);
+                        let chroma = smooth((1. - low as f64 / (n - 1) as f64) / 0.18);
+                        let coeff = reg.boundary * chroma * c;
+                        add(i, i, coeff);
+                        add(j, j, coeff);
+                        add(i, j, -coeff);
+                        add(j, i, -coeff);
+                    }
                 }
                 if i / stride % n >= n - 2 {
                     continue;
                 }
-                let coeff = penalty(i + stride);
+                let c2 = 0.03 + 0.97 * cov[i].min(cov[i + stride]).min(cov[i + 2 * stride]);
+                let coeff = penalty(i + stride) * c2;
                 let row = [(i, 1.), (i + stride, -2.), (i + 2 * stride, 1.)];
                 for (j, a) in row {
                     for (k, d) in row {
@@ -195,7 +255,8 @@ impl System {
         for i in 0..size {
             let p = [prior[i % n][0], prior[i / n % n][1], prior[i / n / n][2]];
             initial.push(pack(p));
-            h[i][0] += 0.001;
+            let pw = 0.00001 + 0.00099 * cov[i];
+            h[i][0] += pw;
             let scale = 0.28 / h[i][0];
             // Store the preconditioned update I - alpha H in column-major order.
             // A tinted forward path does not map onto the inverse diagonal.
@@ -206,7 +267,7 @@ impl System {
                         ((if k == 0 { 1. } else { 0. }) - h[i][k] * scale) as f32;
                 }
                 for c in 0..3 {
-                    r[c] = ((b[i][c] + 0.001 * p[c]) * scale) as f32;
+                    r[c] = ((b[i][c] + pw * p[c]) * scale) as f32;
                 }
             }
             rhs.push(r);
@@ -328,6 +389,46 @@ mod tests {
         let nodes = s.cpu(50);
         for i in 0..9 {
             assert_eq!(nodes[i * 91], s.initial[i * 91]);
+        }
+    }
+    #[test]
+    fn gated_fill_recovers_starved_bright_primaries() {
+        let m = 17usize;
+        let f = Cube {
+            n: m,
+            data: (0..m.pow(3))
+                .map(|i| {
+                    let [r, g, b] =
+                        [i % m, i / m % m, i / m / m].map(|k| k as f64 / (m - 1) as f64);
+                    [
+                        r,
+                        (g + 0.5 * (b - g).max(0.)).clamp(0., 1.),
+                        (1.35 * b - 0.35 * r.max(g)).clamp(0., 1.),
+                    ]
+                })
+                .collect(),
+        };
+        assert!(can_pin_grey(&f));
+        let training = crate::transfer::Model {
+            log: crate::transfer::parse("acescct").unwrap(),
+            spacing: crate::grid::Spacing::Uniform,
+        };
+        let s = System::build(&f, 17, 40_000, 0.2, Regularization::default(), &training).unwrap();
+        let inv = Cube {
+            n: 17,
+            data: s.cpu(100).into_iter().map(unpack).collect(),
+        };
+        let code = training.log.curve.encode([0., 0., 5.]);
+        for target in [code, [0., 0., code[2]]] {
+            let recovered = inv.sample(f.sample(target));
+            // Without high-saturation and negative-toe coverage, the neutral prior at
+            // y ≈ [0.073, 0.380, 0.901] or [0.0, 0.343, 0.926] leaves G and B > 0.20 too high.
+            for (got, want) in recovered.into_iter().zip(target) {
+                assert!(
+                    (got - want).abs() < 0.025,
+                    "got {recovered:?}, want {target:?}"
+                );
+            }
         }
     }
 }
