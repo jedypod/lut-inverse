@@ -16,8 +16,8 @@ fn main() -> eframe::Result {
     );
     let options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
-            .with_inner_size([592., 620.])
-            .with_min_inner_size([495., 500.])
+            .with_inner_size([560., 370.])
+            .with_min_inner_size([480., 340.])
             .with_drag_and_drop(true)
             .with_app_id("lut-inverse")
             .with_icon(icon),

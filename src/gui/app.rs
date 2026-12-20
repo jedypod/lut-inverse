@@ -286,7 +286,7 @@ impl App {
                         if ui.selectable_label(selected, label(name)).clicked()
                             || (!found && ui.input(|i| i.key_pressed(Key::Enter)))
                         {
-                            self.args.input_transfer = (name != "generic")
+                            self.args.input_transfer = (name != "auto")
                                 .then(|| parse_transfer(name).ok())
                                 .flatten();
                             ui.close();
@@ -301,11 +301,78 @@ impl App {
                 self.query.clear();
             }
             response.response.on_hover_text(
-                "Optional. Defaults to a smooth asinh camera log curve calibrated to the forward LUT's toe and highlight range, or choose the exact log encoding.",
+                "Optional. Auto fits a smooth log curve to the forward LUT's shadow toe, midtone and highlight range, or choose the exact log encoding.",
             );
         });
     }
-    fn fit(&mut self, ui: &mut Ui) {
+    fn advanced_summary(&self) -> String {
+        let mut parts = Vec::new();
+        if let Some(t) = self.args.input_transfer
+            && t.name != "auto"
+        {
+            parts.push(label(t.name).to_owned());
+        } else {
+            parts.push("Auto".into());
+        }
+        parts.push(match self.args.method {
+            Method::Wls => "WLS".into(),
+            Method::Spline => "Spline".into(),
+        });
+        if self.args.adaptive_grid {
+            parts.push("Adaptive".into());
+        } else if self.args.asymmetric_grid {
+            parts.push("Asymmetric".into());
+        }
+        let edge = self.args.export_edge().unwrap_or(self.args.size);
+        parts.push(format!("{edge}³"));
+        parts.join("  ·  ")
+    }
+    fn advanced_panel(&mut self, ui: &mut Ui) {
+        ui.horizontal(|ui| {
+            if ui
+                .button(if self.advanced {
+                    "−  Advanced settings"
+                } else {
+                    "+  Advanced settings"
+                })
+                .clicked()
+            {
+                self.advanced = !self.advanced;
+                let size = ui.ctx().content_rect().size();
+                let target_h = if self.advanced {
+                    size.y.max(660.)
+                } else {
+                    370.
+                };
+                ui.ctx().send_viewport_cmd(ViewportCommand::InnerSize(vec2(
+                    size.x.max(560.),
+                    target_h,
+                )));
+            }
+            if self.advanced {
+                if ui
+                    .button("Reset")
+                    .on_hover_text("Restore default settings")
+                    .clicked()
+                {
+                    let old = std::mem::take(&mut self.args);
+                    self.args = Args {
+                        input: old.input,
+                        output: old.output,
+                        ..Default::default()
+                    };
+                }
+            } else {
+                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    ui.colored_label(SOFT, self.advanced_summary());
+                });
+            }
+        });
+        if !self.advanced {
+            return;
+        }
+        ui.add_space(4.);
+        self.transfer(ui);
         row(ui, "Method", |ui| {
             ui.selectable_value(&mut self.args.method, Method::Wls, "Weighted LS")
                 .on_hover_text("Regularized weighted least squares");
@@ -360,62 +427,17 @@ impl App {
                 ui.selectable_value(&mut self.args.size, edge, edge.to_string());
             }
         });
-        ui.horizontal(|ui| {
-            if ui
-                .button(if self.advanced {
-                    "−  Advanced settings"
-                } else {
-                    "+  Advanced settings"
-                })
-                .clicked()
-            {
-                self.advanced = !self.advanced;
-            }
-            if ui
-                .button("Reset")
-                .on_hover_text("Restore fit settings")
-                .clicked()
-            {
-                let old = std::mem::take(&mut self.args);
-                self.args = Args {
-                    input: old.input,
-                    input_transfer: old.input_transfer,
-                    output: old.output,
-                    output_format: old.output_format,
-                    ..Default::default()
-                };
-            }
-        });
-        if self.advanced {
-            if self.args.method == Method::Spline {
-                row(ui, "Bake size", |ui| {
-                    let mut same = self.args.bake_size.is_none();
-                    if ui.checkbox(&mut same, "Match LUT size").changed() {
-                        self.args.bake_size = (!same).then_some(self.args.size);
-                    }
-                    if let Some(edge) = &mut self.args.bake_size {
-                        ui.add(DragValue::new(edge).range(2..=203).suffix("³"));
-                    }
-                });
-            }
-            row(ui, "Training samples", |ui| {
-                ui.add(
-                    DragValue::new(&mut self.args.samples)
-                        .range(1..=10_000_000)
-                        .speed(1000),
-                );
-            });
-            row(ui, "Regularization λ", |ui| {
-                ui.add(
-                    DragValue::new(&mut self.args.lambda)
-                        .range(0.0..=10000.)
-                        .speed(0.01)
-                        .min_decimals(3),
-                );
+        if self.args.method == Method::Spline {
+            row(ui, "Bake size", |ui| {
+                let mut same = self.args.bake_size.is_none();
+                if ui.checkbox(&mut same, "Match LUT size").changed() {
+                    self.args.bake_size = (!same).then_some(self.args.size);
+                }
+                if let Some(edge) = &mut self.args.bake_size {
+                    ui.add(DragValue::new(edge).range(2..=203).suffix("³"));
+                }
             });
         }
-    }
-    fn output(&mut self, ui: &mut Ui) {
         row(ui, "Format", |ui| {
             let before = self.args.output_format;
             let name = before.map(extension).unwrap_or("Same as input");
@@ -442,6 +464,23 @@ impl App {
                 path.set_extension(extension(fmt));
             }
         });
+        row(ui, "Training samples", |ui| {
+            ui.add(
+                DragValue::new(&mut self.args.samples)
+                    .range(1..=10_000_000)
+                    .speed(1000),
+            );
+        });
+        row(ui, "Regularization λ", |ui| {
+            ui.add(
+                DragValue::new(&mut self.args.lambda)
+                    .range(0.0..=10000.)
+                    .speed(0.01)
+                    .min_decimals(3),
+            );
+        });
+    }
+    fn save_to(&mut self, ui: &mut Ui) {
         row(ui, "Save to", |ui| {
             let path = self
                 .args
@@ -656,13 +695,11 @@ impl eframe::App for App {
                     ui.add_enabled_ui(!busy, |ui| {
                         section(ui, "INPUT");
                         self.file(ui);
-                        self.transfer(ui);
-                        ui.add_space(5.);
-                        section(ui, "INVERSION");
-                        self.fit(ui);
                         ui.add_space(5.);
                         section(ui, "OUTPUT");
-                        self.output(ui);
+                        self.save_to(ui);
+                        ui.add_space(6.);
+                        self.advanced_panel(ui);
                     });
                 });
         });

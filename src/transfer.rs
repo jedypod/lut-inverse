@@ -2,7 +2,7 @@
 use crate::cube::{Cube, Pixel, Rgb, pack};
 use mucolor::*;
 
-pub const GENERIC_NAME: &str = "generic";
+pub const AUTO_NAME: &str = "auto";
 
 /// Smooth slope-constrained inverse-hyperbolic-sine log curve:
 ///   encode(x) = y0 + (1 - y0) * asinh(k * x) / s
@@ -172,7 +172,7 @@ impl Default for LogCurve {
     fn default() -> Self {
         let curve = generic_transfer();
         Self {
-            name: GENERIC_NAME,
+            name: AUTO_NAME,
             curve,
             white: curve.decode([1.; 3])[0],
         }
@@ -180,10 +180,10 @@ impl Default for LogCurve {
 }
 
 impl LogCurve {
-    /// Calibrate the generic asinh curve's shadow toe, midtone and highlight ceiling to a
+    /// Calibrate the auto asinh curve's shadow toe, midtone and highlight ceiling to a
     /// forward LUT's neutral and primary ramps. Explicit named transfers are returned unchanged.
     pub fn for_lut(self, f: &Cube) -> Self {
-        if self.name != GENERIC_NAME {
+        if self.name != AUTO_NAME {
             return self;
         }
         const SAMPLES: usize = 1025;
@@ -243,7 +243,7 @@ impl LogCurve {
             return self;
         }
         Self {
-            name: GENERIC_NAME,
+            name: AUTO_NAME,
             curve,
             white,
         }
@@ -251,11 +251,11 @@ impl LogCurve {
 }
 
 pub fn names() -> impl Iterator<Item = &'static str> {
-    std::iter::once(GENERIC_NAME).chain(LOGS.iter().map(|x| x.0))
+    std::iter::once(AUTO_NAME).chain(LOGS.iter().map(|x| x.0))
 }
 pub fn parse(name: &str) -> Result<LogCurve, String> {
     let key = name.to_ascii_lowercase().replace(['-', '_'], "");
-    if matches!(key.as_str(), "generic" | "genericlog") {
+    if matches!(key.as_str(), "auto" | "generic" | "genericlog") {
         return Ok(LogCurve::default());
     }
     let &(name, transfer) = LOGS
@@ -372,9 +372,10 @@ mod tests {
         assert_ne!(shaped.spacing.warp(0.01), 0.01);
     }
     #[test]
-    fn generic_default_matches_asinh_slope_constrained_curve() {
+    fn auto_default_matches_asinh_slope_constrained_curve() {
         let g = LogCurve::default();
-        assert_eq!(g.name, "generic");
+        assert_eq!(g.name, "auto");
+        assert_eq!(parse("auto").unwrap(), g);
         assert_eq!(parse("generic").unwrap(), g);
         assert_eq!(parse("generic-log").unwrap(), g);
         let enc = |x: f64| g.curve.encode([x; 3])[0];

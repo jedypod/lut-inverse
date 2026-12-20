@@ -474,7 +474,7 @@ mod tests {
         for input in ["in.cube", "arri-wg4-logc4_to_rec709.cube"] {
             let omitted = Args::try_parse_from(["lut-inverse", input, "out.cube"]).unwrap();
             assert!(omitted.input_transfer.is_none());
-            assert_eq!(omitted.effective_transfer().name, "generic");
+            assert_eq!(omitted.effective_transfer().name, "auto");
         }
         assert!(Args::try_parse_from(["lut-inverse", "in.cube"]).is_ok());
         assert!(
@@ -515,7 +515,14 @@ mod tests {
         for arg in ["--auto", "--gpu", "--shaper", "--list-shapers"] {
             assert!(parse(&[arg]).is_err());
         }
-        for name in ["generic", "generic-log", "T-LogE", "logc4", "acescct"] {
+        for name in [
+            "auto",
+            "generic",
+            "generic-log",
+            "T-LogE",
+            "logc4",
+            "acescct",
+        ] {
             assert!(
                 Args::try_parse_from(["lut-inverse", "a", "b", "--input-transfer", name]).is_ok()
             );
@@ -523,7 +530,7 @@ mod tests {
     }
 
     #[test]
-    fn omitted_input_transfer_generates_identical_lut_to_generic() {
+    fn omitted_input_transfer_generates_identical_lut_to_auto() {
         let folder = std::env::temp_dir().join(format!(
             "lut-inverse-default-transfer-{}-{}",
             std::process::id(),
@@ -540,7 +547,7 @@ mod tests {
         )
         .unwrap();
         let out_omitted = folder.join("omitted.cube");
-        let out_generic = folder.join("generic.cube");
+        let out_auto = folder.join("auto.cube");
         let mut args = Args {
             input: Some(input),
             output: Some(out_omitted.clone()),
@@ -550,12 +557,12 @@ mod tests {
             ..Default::default()
         };
         generate(&args, &mut |_| Ok(())).unwrap();
-        args.output = Some(out_generic.clone());
-        args.input_transfer = Some(transfer::parse("generic").unwrap());
+        args.output = Some(out_auto.clone());
+        args.input_transfer = Some(transfer::parse("auto").unwrap());
         generate(&args, &mut |_| Ok(())).unwrap();
         assert_eq!(
             std::fs::read(&out_omitted).unwrap(),
-            std::fs::read(&out_generic).unwrap()
+            std::fs::read(&out_auto).unwrap()
         );
         std::fs::remove_dir_all(folder).unwrap();
     }

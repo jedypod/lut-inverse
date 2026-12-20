@@ -16,7 +16,7 @@ pub fn extension(fmt: Format) -> &'static str {
 
 pub fn label(name: &str) -> &str {
     match name {
-        "generic" => "Generic camera log (default)",
+        "auto" => "Auto (fit to LUT)",
         "tloge" => "FilmLight T-LogE",
         "tlog" => "FilmLight T-Log",
         "acescc" => "ACEScc",
@@ -59,7 +59,7 @@ fn quoted(path: &Path) -> Option<String> {
 pub fn command(args: &Args) -> Option<String> {
     let mut cmd = String::from("lut-inverse");
     if let Some(transfer) = args.input_transfer
-        && transfer.name != "generic"
+        && transfer.name != "auto"
     {
         cmd.push_str(&format!(" --input-transfer {}", transfer.name));
     }

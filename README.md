@@ -10,7 +10,7 @@ lut-inverse --list-input-transfers
 
 This writes `forward_inverse.cube` beside the input. The CLI keeps the input format by default and refuses to overwrite existing files.
 
-`--input-transfer` is optional. When omitted, the fitter uses a **generic camera log curve** (`generic`) built from a smooth slope-constrained `asinh` curve calibrated to the forward LUT's shadow toe, mid-grey and highlight ceiling. When you know the **forward LUT's exact input log curve**, pass `--input-transfer <LOG>` for closer exposure and toe weighting. Only scalar log encodings are supported. No gamut definition is needed.
+`--input-transfer` is optional. When omitted (or set to `auto`), the fitter automatically calibrates a smooth slope-constrained `asinh` camera log curve to the forward LUT's shadow toe, mid-grey and highlight ceiling. When you know the **forward LUT's exact input log curve**, pass `--input-transfer <LOG>` for closer exposure and toe weighting. Only scalar log encodings are supported. No gamut definition is needed.
 
 The curve lets the fitter sample scene exposures, downweight extreme highlights and evaluate spline errors in scene-linear units. The inverse receives display codes directly and returns estimated forward input codes. For example, if the forward LUT takes LogC4, decode the inverse output once with LogC4 to obtain linear values.
 
@@ -21,9 +21,10 @@ Use a normalized 3D LUT with equal dimensions, unit domain and range, and tetrah
 Open **LUT Inverse** on macOS or run `lut-inverse-gui` on Linux or Windows. If macOS blocks the app, see [First launch on macOS](#first-launch-on-macos). To compile from source, see [Building the desktop app](#building-the-desktop-app).
 
 1. Drop a single LUT onto the window or click the input area to browse.
-2. Optionally choose the forward LUT's **Input transfer** (defaults to **Generic camera log**). Type to filter the list. Loading a new file resets to the default.
-3. Start with **Weighted LS**, **Uniform** spacing and **65³**. Advanced settings let you change the bake size, sampling and regularization.
-4. Check **Save to** and click **Generate inverse LUT**. The default keeps the source format and adds `_inverse` beside the original. Choose another path if the destination exists.
+2. Check **Save to** (defaults to the source folder and format with `_inverse` appended; changing the extension selects another format).
+3. Click **Generate inverse LUT**.
+
+Open **Advanced settings** to choose an explicit **Input transfer** (defaults to **Auto (fit to LUT)**), switch between **Weighted LS** and **Cubic spline**, change **Grid spacing**, **LUT size**, **Bake size**, **Format**, **Training samples**, or **Regularization λ**. Loading a new file resets **Input transfer** back to **Auto (fit to LUT)**.
 
 <img src="assets/desktop.png" width="440" alt="LUT Inverse ready to fit an OpenDRT LUT with FilmLight T-LogE and uniform weighted least squares">
 
