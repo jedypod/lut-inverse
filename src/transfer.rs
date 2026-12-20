@@ -2,6 +2,85 @@
 use crate::cube::{Pixel, Rgb, pack};
 use mucolor::*;
 
+pub const GENERIC_NAME: &str = "generic";
+
+/// Smooth slope-constrained inverse-hyperbolic-sine log curve:
+///   encode(x) = y0 + (1 - y0) * asinh(k * x) / s
+///   decode(y) = sinh((y - y0) / (1 - y0) * s) / k
+/// with encode(0) = y0, encode'(0) = m0, and encode(x1) = 1.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct AsinhLog {
+    y0: f64,
+    k: f64,
+    scale: f64,
+    inv_scale: f64,
+}
+
+impl AsinhLog {
+    pub fn new(x1: f64, y0: f64, m0: f64) -> Self {
+        assert!(x1 > 0. && (0.0..1.).contains(&y0) && m0 > 0.);
+        let r = m0 * x1 / (1. - y0);
+        assert!(r > 1., "slope constraint requires m0 * x1 > 1 - y0");
+        let l = (2. * r).ln();
+        let ln_l = l.ln();
+        let mut u = r * (l + ln_l + ln_l / l);
+        for _ in 0..4 {
+            let f = u - r * u.asinh();
+            let df = 1. - r / (1. + u * u).sqrt();
+            u -= f / df;
+        }
+        let s = u.asinh();
+        let scale = (1. - y0) / s;
+        Self {
+            y0,
+            k: u / x1,
+            scale,
+            inv_scale: 1. / scale,
+        }
+    }
+
+    #[inline]
+    pub fn encode_scalar(self, x: f64) -> f64 {
+        self.y0 + self.scale * (self.k * x).asinh()
+    }
+
+    #[inline]
+    pub fn decode_scalar(self, y: f64) -> f64 {
+        ((y - self.y0) * self.inv_scale).sinh() / self.k
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Curve {
+    Transfer(Transfer),
+    Asinh(AsinhLog),
+}
+
+impl Curve {
+    #[inline]
+    pub fn encode(self, rgb: Rgb) -> Rgb {
+        match self {
+            Self::Transfer(t) => t.encode(rgb),
+            Self::Asinh(a) => rgb.map(|x| a.encode_scalar(x)),
+        }
+    }
+
+    #[inline]
+    pub fn decode(self, rgb: Rgb) -> Rgb {
+        match self {
+            Self::Transfer(t) => t.decode(rgb),
+            Self::Asinh(a) => rgb.map(|y| a.decode_scalar(y)),
+        }
+    }
+}
+
+fn generic_transfer() -> Curve {
+    // Smooth asinh camera log curve shifted toward wide-dynamic-range encodings like
+    // ARRI LogC4: white = 256, y(0) = 0.085, slope(0) = 4.5 (y(0.18) ≈ 0.3458,
+    // y(1.0) ≈ 0.5001, decode(0) ≈ -0.0218).
+    Curve::Asinh(AsinhLog::new(256., 0.085, 4.5))
+}
+
 const LOGS: &[(&str, Transfer)] = &[
     ("tloge", FILMLIGHT_TLOGE),
     ("tlog", FILMLIGHT_TLOG),
@@ -30,24 +109,39 @@ const LOGS: &[(&str, Transfer)] = &[
     ("slog3", SONY_SLOG3),
 ];
 
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, PartialEq)]
 pub struct LogCurve {
     pub name: &'static str,
-    pub curve: Transfer,
+    pub curve: Curve,
     pub white: f64,
 }
 
+impl Default for LogCurve {
+    fn default() -> Self {
+        let curve = generic_transfer();
+        Self {
+            name: GENERIC_NAME,
+            curve,
+            white: curve.decode([1.; 3])[0],
+        }
+    }
+}
+
 pub fn names() -> impl Iterator<Item = &'static str> {
-    LOGS.iter().map(|x| x.0)
+    std::iter::once(GENERIC_NAME).chain(LOGS.iter().map(|x| x.0))
 }
 pub fn parse(name: &str) -> Result<LogCurve, String> {
     let key = name.to_ascii_lowercase().replace(['-', '_'], "");
-    let &(name, curve) = LOGS
+    if matches!(key.as_str(), "generic" | "genericlog") {
+        return Ok(LogCurve::default());
+    }
+    let &(name, transfer) = LOGS
         .iter()
         .find(|(s, _)| s.replace('-', "") == key)
         .ok_or_else(|| {
             format!("'{name}' is not a supported log transfer. Use --list-input-transfers.")
         })?;
+    let curve = Curve::Transfer(transfer);
     Ok(LogCurve {
         name,
         curve,
@@ -96,7 +190,7 @@ pub enum Decoder {
 const N: usize = 65536;
 impl Decoder {
     pub fn new(l: LogCurve) -> Self {
-        if l.curve == FILMLIGHT_TLOGE {
+        if l.curve == Curve::Transfer(FILMLIGHT_TLOGE) {
             return Self::Tloge;
         }
         let decode = |i: usize| l.curve.decode([i as f64 / N as f64; 3])[0];
@@ -153,6 +247,26 @@ mod tests {
         };
         assert_eq!(shaped.sample(rgb, 0.25), log.sample(rgb, 0.25));
         assert_ne!(shaped.spacing.warp(0.01), 0.01);
+    }
+    #[test]
+    fn generic_default_matches_asinh_slope_constrained_curve() {
+        let g = LogCurve::default();
+        assert_eq!(g.name, "generic");
+        assert_eq!(parse("generic").unwrap(), g);
+        assert_eq!(parse("generic-log").unwrap(), g);
+        let enc = |x: f64| g.curve.encode([x; 3])[0];
+        let dec = |y: f64| g.curve.decode([y; 3])[0];
+        assert!((enc(0.) - 0.085).abs() < 1e-12);
+        assert!((enc(256.) - 1.).abs() < 1e-12);
+        assert!((g.white - 256.).abs() < 1e-9);
+        assert!((enc(0.18) - 0.3458).abs() < 0.005);
+        let slope_below = (enc(0.) - enc(-1e-6)) / 1e-6;
+        let slope_above = (enc(1e-6) - enc(0.)) / 1e-6;
+        assert!((slope_below - 4.5).abs() < 1e-4);
+        assert!((slope_above - 4.5).abs() < 1e-4);
+        for x in [-0.02, 0., 0.01, 0.18, 1., 16., 256.] {
+            assert!((dec(enc(x)) - x).abs() < 1e-11);
+        }
     }
     #[test]
     fn log_transfers_decode_in_their_own_units() {

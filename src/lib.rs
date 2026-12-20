@@ -36,7 +36,7 @@ pub enum Method {
 #[derive(Parser, Clone, Debug)]
 #[command(
     version,
-    override_usage = "lut-inverse <INPUT> [OUTPUT] --input-transfer <LOG> [OPTIONS]\n       lut-inverse --list-input-transfers",
+    override_usage = "lut-inverse <INPUT> [OUTPUT] [OPTIONS]\n       lut-inverse --list-input-transfers",
     about = "Fit a CPU-only inverse of a normalized 3D LUT.",
     after_long_help = "The inverse takes the forward LUT's output codes and returns its original input codes.
 Use tetrahedral interpolation. Supply a plain 3D LUT with a unit domain and range.
@@ -45,14 +45,18 @@ Looks that tint greys are supported. Grey constraints apply only when the forwar
 grey ramp stays neutral and increases up to an optional white plateau.
 Clipped colours cannot be uniquely recovered.
 
+When --input-transfer is omitted, fitting uses a smooth slope-constrained asinh
+camera log curve with wide highlight headroom similar to ARRI LogC4. Specify
+--input-transfer when you know the forward LUT's exact input log encoding.
+
 Both methods default to evenly spaced display codes in a plain 3D LUT.
 Try spline for visible ridges, then adaptive spacing for localized errors.
 Both grid flags require .cube, .cub or .csp output and a reader that applies the embedded 1D table.
 3DL clips to 0–1 with a warning and quantizes to 16 bits. Use .cube to retain overshoot.
 
 Examples
-  lut-inverse forward.cube --input-transfer logc4
-  lut-inverse look.3dl --input-transfer logc4 --output-format cube
+  lut-inverse forward.cube
+  lut-inverse look.3dl --output-format cube
   lut-inverse forward.cube smooth.cube --input-transfer logc4 --method spline --adaptive-grid"
 )]
 pub struct Args {
@@ -71,13 +75,12 @@ pub struct Args {
     pub method: Method,
     /// Log encoding of the FORWARD LUT's input, e.g. tloge, logc4 or acescct.
     ///
-    /// Required for every fit. Check the forward transform's specification.
-    /// The fitter never infers the encoding from file names or comments.
-    /// It uses this curve to sample scene exposures and weight the WLS fit.
-    /// Spline refinement measures relative scene-linear errors. The inverse
-    /// receives display codes directly. No gamut definition is needed.
-    /// Only log curves are supported. See --list-input-transfers.
-    #[arg(long,value_name="LOG",value_parser=transfer::parse,required_unless_present="list_input_transfers")]
+    /// Optional. Defaults to a smooth slope-constrained asinh camera log curve with
+    /// wide highlight headroom similar to ARRI LogC4. The fitter uses this curve to
+    /// sample scene exposures, weight the WLS fit and measure relative scene-linear
+    /// errors in spline refinement. The inverse receives display codes directly. No
+    /// gamut definition is needed. Only log curves are supported. See --list-input-transfers.
+    #[arg(long, value_name = "LOG", value_parser = transfer::parse)]
     pub input_transfer: Option<LogCurve>,
     /// List accepted log transfer names and exit.
     #[arg(long, exclusive = true)]
@@ -311,6 +314,10 @@ pub fn inspect(path: &std::path::Path) -> Result<usize> {
 }
 
 impl Args {
+    pub fn effective_transfer(&self) -> LogCurve {
+        self.input_transfer.unwrap_or_default()
+    }
+
     pub fn destination(&self) -> Result<(PathBuf, Format)> {
         let input = self.input.as_deref().context("Choose an input LUT")?;
         Format::from_path(input)?.output(input, self.output.as_deref(), self.output_format)
@@ -333,8 +340,6 @@ impl Args {
             "Regularization must be 0–10,000"
         );
         self.export_edge()?;
-        self.input_transfer
-            .context("Select the forward input transfer")?;
         ensure!(
             !output.try_exists()?,
             "Output already exists: {}",
@@ -367,7 +372,7 @@ pub fn generate_with_stats(args: &Args, report: &mut Report<'_>) -> Result<Expor
     let input = args.input.as_deref().context("missing input")?;
     let cubic = args.method == Method::Spline;
     let edge = args.export_edge()?;
-    let log = args.input_transfer.context("missing --input-transfer")?;
+    let log = args.effective_transfer();
     report(Progress::Stage("Reading LUT"))?;
     let f = Format::from_path(input)?.read(input)?;
     let mut model = Model {
@@ -465,14 +470,17 @@ mod tests {
         assert!(a.method == Method::Wls && !a.adaptive_grid && !a.asymmetric_grid);
         assert_eq!(a.input_transfer.unwrap().name, "logc4");
         for input in ["in.cube", "arri-wg4-logc4_to_rec709.cube"] {
-            let e = Args::try_parse_from(["lut-inverse", input, "out.cube"])
-                .err()
-                .unwrap();
-            assert_eq!(e.kind(), clap::error::ErrorKind::MissingRequiredArgument);
-            assert!(e.to_string().contains("--input-transfer"));
+            let omitted = Args::try_parse_from(["lut-inverse", input, "out.cube"]).unwrap();
+            assert!(omitted.input_transfer.is_none());
+            assert_eq!(omitted.effective_transfer().name, "generic");
         }
+        assert!(Args::try_parse_from(["lut-inverse", "in.cube"]).is_ok());
         assert!(
             Args::try_parse_from(["lut-inverse", "in.cube", "--input-transfer", "logc4"]).is_ok()
+        );
+        assert_eq!(
+            Args::try_parse_from(["lut-inverse"]).err().unwrap().kind(),
+            clap::error::ErrorKind::MissingRequiredArgument
         );
         for method in ["wls", "spline"] {
             assert!(!parse(&["--method", method]).unwrap().adaptive_grid);
@@ -505,11 +513,49 @@ mod tests {
         for arg in ["--auto", "--gpu", "--shaper", "--list-shapers"] {
             assert!(parse(&[arg]).is_err());
         }
-        for name in ["T-LogE", "logc4", "acescct"] {
+        for name in ["generic", "generic-log", "T-LogE", "logc4", "acescct"] {
             assert!(
                 Args::try_parse_from(["lut-inverse", "a", "b", "--input-transfer", name]).is_ok()
             );
         }
+    }
+
+    #[test]
+    fn omitted_input_transfer_generates_identical_lut_to_generic() {
+        let folder = std::env::temp_dir().join(format!(
+            "lut-inverse-default-transfer-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        std::fs::create_dir(&folder).unwrap();
+        let input = folder.join("in.cube");
+        std::fs::write(
+            &input,
+            "LUT_3D_SIZE 2\n0 0 0\n1 0 0\n0 1 0\n1 1 0\n0 0 1\n1 0 1\n0 1 1\n1 1 1\n",
+        )
+        .unwrap();
+        let out_omitted = folder.join("omitted.cube");
+        let out_generic = folder.join("generic.cube");
+        let mut args = Args {
+            input: Some(input),
+            output: Some(out_omitted.clone()),
+            input_transfer: None,
+            size: 9,
+            samples: 5000,
+            ..Default::default()
+        };
+        generate(&args, &mut |_| Ok(())).unwrap();
+        args.output = Some(out_generic.clone());
+        args.input_transfer = Some(transfer::parse("generic").unwrap());
+        generate(&args, &mut |_| Ok(())).unwrap();
+        assert_eq!(
+            std::fs::read(&out_omitted).unwrap(),
+            std::fs::read(&out_generic).unwrap()
+        );
+        std::fs::remove_dir_all(folder).unwrap();
     }
 
     #[test]

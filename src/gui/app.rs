@@ -262,11 +262,8 @@ impl App {
     }
     fn transfer(&mut self, ui: &mut Ui) {
         row(ui, "Input transfer", |ui| {
-            let current = self
-                .args
-                .input_transfer
-                .map(|t| label(t.name))
-                .unwrap_or("Select forward log curve…");
+            let active = self.args.effective_transfer().name;
+            let current = label(active);
             let response = ComboBox::from_id_salt("transfer")
                 .width(ui.available_width())
                 .height(280.)
@@ -285,11 +282,13 @@ impl App {
                     for name in transfers()
                         .filter(|key| key.contains(&q) || label(key).to_lowercase().contains(&q))
                     {
-                        let selected = self.args.input_transfer.is_some_and(|t| t.name == name);
+                        let selected = active == name;
                         if ui.selectable_label(selected, label(name)).clicked()
                             || (!found && ui.input(|i| i.key_pressed(Key::Enter)))
                         {
-                            self.args.input_transfer = parse_transfer(name).ok();
+                            self.args.input_transfer = (name != "generic")
+                                .then(|| parse_transfer(name).ok())
+                                .flatten();
                             ui.close();
                         }
                         found = true;
@@ -302,7 +301,7 @@ impl App {
                 self.query.clear();
             }
             response.response.on_hover_text(
-                "Select the log encoding supplied to the forward LUT. It is never inferred.",
+                "Optional. Defaults to a smooth asinh camera log curve (ARRI LogC4-like headroom), or choose the forward LUT's exact log encoding.",
             );
         });
     }
@@ -569,14 +568,7 @@ impl App {
         let (color, message) = if self.input_size.is_none() {
             (SOFT, "Choose a single 3D LUT to begin.".into())
         } else if let Err(e) = validation {
-            (
-                if self.args.input_transfer.is_some() {
-                    WARNING
-                } else {
-                    SOFT
-                },
-                e.to_string(),
-            )
+            (WARNING, e.to_string())
         } else if self.cancelled {
             (SOFT, "Cancelled. No LUT written.".into())
         } else if self.args.adaptive_grid || self.args.asymmetric_grid {

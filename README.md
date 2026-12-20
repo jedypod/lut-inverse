@@ -3,13 +3,14 @@
 A CPU-only Rust utility for fitting a smooth inverse of a log-to-display 3D LUT.
 
 ```sh
+lut-inverse forward.cube
 lut-inverse forward.cube --input-transfer logc4
 lut-inverse --list-input-transfers
 ```
 
 This writes `forward_inverse.cube` beside the input. The CLI keeps the input format by default and refuses to overwrite existing files.
 
-Specify the **forward LUT's input log curve** for every fit. Check the transform's specification. A sampled table cannot identify its encoding uniquely, and the CLI ignores filenames and comments when choosing the transfer. Only scalar log encodings are supported. No gamut definition is needed.
+`--input-transfer` is optional. When omitted, the fitter uses a **generic camera log curve** (`generic`) built from a smooth slope-constrained `asinh` curve (`white = 256`, `y(0) = 0.085`, `slope(0) = 4.5`) with wide highlight headroom similar to ARRI LogC4. When you know the **forward LUT's exact input log curve**, pass `--input-transfer <LOG>` for closer exposure and toe weighting. Only scalar log encodings are supported. No gamut definition is needed.
 
 The curve lets the fitter sample scene exposures, downweight extreme highlights and evaluate spline errors in scene-linear units. The inverse receives display codes directly and returns estimated forward input codes. For example, if the forward LUT takes LogC4, decode the inverse output once with LogC4 to obtain linear values.
 
@@ -20,7 +21,7 @@ Use a normalized 3D LUT with equal dimensions, unit domain and range, and tetrah
 Open **LUT Inverse** on macOS or run `lut-inverse-gui` on Linux or Windows. If macOS blocks the app, see [First launch on macOS](#first-launch-on-macos).
 
 1. Drop a single LUT onto the window or click the input area to browse.
-2. Choose the forward LUT's **Input transfer**. Type to filter the list. Loading a new file clears this choice.
+2. Optionally choose the forward LUT's **Input transfer** (defaults to **Generic camera log**). Type to filter the list. Loading a new file resets to the default.
 3. Start with **Weighted LS**, **Uniform** spacing and **65³**. Advanced settings let you change the bake size, sampling and regularization.
 4. Check **Save to** and click **Generate inverse LUT**. The default keeps the source format and adds `_inverse` beside the original. Choose another path if the destination exists.
 
@@ -48,8 +49,8 @@ If macOS reports detected malware or says the app is damaged, stop and consult [
 
 | Command | Output |
 |---|---|
-| `lut-inverse looks/A.v2.csp --input-transfer tloge` | `looks/A.v2_inverse.csp` |
-| `lut-inverse looks/A.v2.csp --input-transfer tloge --output-format cube` | `looks/A.v2_inverse.cube` |
+| `lut-inverse looks/A.v2.csp` | `looks/A.v2_inverse.csp` |
+| `lut-inverse looks/A.v2.csp --output-format cube` | `looks/A.v2_inverse.cube` |
 | `lut-inverse input.3dl custom.vf --input-transfer logc3` | `custom.vf` |
 
 An explicit destination extension selects the format. If you also pass `--output-format` (alias `--format`), the two must agree. An explicit destination without an extension is used as written. Extensions are case insensitive.

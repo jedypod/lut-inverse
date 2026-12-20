@@ -15,6 +15,7 @@ pub fn extension(fmt: Format) -> &'static str {
 
 pub fn label(name: &str) -> &str {
     match name {
+        "generic" => "Generic camera log (default)",
         "tloge" => "FilmLight T-LogE",
         "tlog" => "FilmLight T-Log",
         "acescc" => "ACEScc",
@@ -55,7 +56,12 @@ fn quoted(path: &Path) -> Option<String> {
 
 // Always name the destination explicitly, including the resolved extension.
 pub fn command(args: &Args) -> Option<String> {
-    let mut cmd = format!("lut-inverse --input-transfer {}", args.input_transfer?.name);
+    let mut cmd = String::from("lut-inverse");
+    if let Some(transfer) = args.input_transfer
+        && transfer.name != "generic"
+    {
+        cmd.push_str(&format!(" --input-transfer {}", transfer.name));
+    }
     if args.method == Method::Spline {
         cmd.push_str(" --method spline");
         if let Some(n) = args.bake_size {
@@ -113,12 +119,16 @@ mod tests {
     use lut_inverse::parse_transfer;
     #[test]
     fn command_records_effective_output_and_fit() {
+        assert!(command(&Args::default()).is_none());
         let mut options = Args {
             input: Some("a look.csp".into()),
             output_format: Some(Format::Cube),
             ..Default::default()
         };
-        assert!(command(&options).is_none());
+        assert_eq!(
+            command(&options).unwrap(),
+            "lut-inverse --size 65 --samples 1200000 --lambda 0.6 -- 'a look.csp' 'a look_inverse.cube'"
+        );
         options.input_transfer = Some(parse_transfer("tloge").unwrap());
         options.method = Method::Spline;
         options.asymmetric_grid = true;
