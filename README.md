@@ -18,7 +18,7 @@ Use a normalized 3D LUT with equal dimensions, unit domain and range, and tetrah
 
 ## Desktop app
 
-Open **LUT Inverse** on macOS or run `lut-inverse-gui` on Linux or Windows. If macOS blocks the app, see [First launch on macOS](#first-launch-on-macos).
+Open **LUT Inverse** on macOS or run `lut-inverse-gui` on Linux or Windows. If macOS blocks the app, see [First launch on macOS](#first-launch-on-macos). To compile from source, see [Building the desktop app](#building-the-desktop-app).
 
 1. Drop a single LUT onto the window or click the input area to browse.
 2. Optionally choose the forward LUT's **Input transfer** (defaults to **Generic camera log**). Type to filter the list. Loading a new file resets to the default.
@@ -103,12 +103,12 @@ The executable is in the Cargo target directory under `release/lut-inverse` or `
 The default build includes only the CLI. Both executables use the same CPU fitter. The GUI uses OpenGL to draw the window. Linux supports X11 and Wayland and uses the XDG desktop portal for file dialogs.
 
 ```sh
-cargo build --release --locked --features gui --bins
-cargo test --release --locked --features gui
+cargo build --release --locked --features gui --bin lut-inverse-gui
+cargo run --release --locked --features gui --bin lut-inverse-gui
 cargo run --release --locked --features gui --bin lut-inverse-gui -- forward.cube
 ```
 
-Omit `-- forward.cube` to start with an empty window. Run `python3 packaging/desktop.py` on each target OS to build and package both executables under the Cargo target directory in `dist/`. Linux archives include an optional desktop entry and icon. The macOS app uses an ad hoc signature for local testing and has no notarization.
+Use `--bins` instead of `--bin lut-inverse-gui` to build both executables together, and `cargo test --release --locked --features gui` to run the full CLI and GUI test suite. The GUI executable is written to `target/release/lut-inverse-gui` (or `lut-inverse-gui.exe` on Windows). Run `python3 packaging/desktop.py` on each target OS to build and package both executables under the Cargo target directory in `dist/`. Linux archives include an optional desktop entry and icon. The macOS app uses an ad hoc signature for local testing and has no notarization.
 
 The log curves come from [mucolor 0.1.0 on crates.io](https://crates.io/crates/mucolor/0.1.0) under its [MIT licence](licenses/mucolor-MIT.txt).
 
